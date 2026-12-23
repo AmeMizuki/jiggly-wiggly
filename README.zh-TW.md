@@ -31,16 +31,16 @@
 
 | 按鍵 | 操作 |
 | --- | --- |
-| Ctrl/⌘ + Z；Ctrl/⌘ + Y 或 Shift + Ctrl/⌘ + Z | 復原；重做 |
-| Space；B；E | 切換筆刷／橡皮擦；筆刷；橡皮擦 |
-| C；H；N | 中心點；拖拉；新增圖層 |
-| [ / ]；Shift + [ / ] | 筆刷大小；筆刷硬度 |
-| Delete；M | 清空目前圖層；顯示塗抹範圍 |
-| 1–5；P | 選擇晃法；播放／暫停 |
-| + / − / 0；滑鼠滾輪 | 放大／縮小／完整畫面；縮放 |
-| 按住滑鼠中鍵拖曳 | 移動畫面 |
-| Ctrl/⌘ + V；Ctrl/⌘ + S | 貼上圖片或網址；輸出 |
-| ? | 顯示或隱藏快捷鍵 |
+| <kbd>Ctrl/⌘</kbd> <kbd>+</kbd> <kbd>Z</kbd>；<kbd>Ctrl/⌘</kbd> <kbd>+</kbd> <kbd>Y</kbd> 或 <kbd>Shift</kbd> <kbd>+</kbd> <kbd>Ctrl/⌘</kbd> <kbd>+</kbd> <kbd>Z</kbd> | 復原；重做 |
+| <kbd>Space</kbd>；<kbd>B</kbd>；<kbd>E</kbd> | 切換筆刷／橡皮擦；筆刷；橡皮擦 |
+| <kbd>C</kbd>；<kbd>H</kbd>；<kbd>N</kbd> | 中心點；拖拉；新增圖層 |
+| <kbd>[</kbd> / <kbd>]</kbd>；<kbd>Shift</kbd> <kbd>+</kbd> <kbd>[</kbd> / <kbd>]</kbd> | 筆刷大小；筆刷硬度 |
+| <kbd>Delete</kbd>；<kbd>M</kbd> | 清空目前圖層；顯示塗抹範圍 |
+| <kbd>1–5</kbd>；<kbd>P</kbd> | 選擇晃法；播放／暫停 |
+| <kbd>+</kbd> / <kbd>−</kbd> / <kbd>0</kbd>；<kbd>滑鼠滾輪</kbd> | 放大／縮小／完整畫面；縮放 |
+| <kbd>按住滑鼠中鍵拖曳</kbd> | 移動畫面 |
+| <kbd>Ctrl/⌘</kbd> <kbd>+</kbd> <kbd>V</kbd>；<kbd>Ctrl/⌘</kbd> <kbd>+</kbd> <kbd>S</kbd> | 貼上圖片或網址；輸出 |
+| <kbd>?</kbd> | 顯示或隱藏快捷鍵 |
 
 ## 本機開發
 

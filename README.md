@@ -31,16 +31,16 @@ Available controls depend on the chosen preset.
 
 | Keys | Action |
 | --- | --- |
-| Ctrl/⌘ + Z; Ctrl/⌘ + Y or Shift + Ctrl/⌘ + Z | Undo; redo |
-| Space; B; E | Toggle brush/eraser; brush; eraser |
-| C; H; N | Centre tool; pull tool; new layer |
-| [ / ]; Shift + [ / ] | Brush size; brush hardness |
-| Delete; M | Clear current layer; show painted areas |
-| 1–5; P | Choose preset; play/pause |
-| + / − / 0; mouse wheel | Zoom in/out, fit; zoom |
-| Middle mouse drag | Pan view |
-| Ctrl/⌘ + V; Ctrl/⌘ + S | Paste image or URL; export |
-| ? | Show or hide shortcuts |
+| <kbd>Ctrl/⌘</kbd> <kbd>+</kbd> <kbd>Z</kbd>; <kbd>Ctrl/⌘</kbd> <kbd>+</kbd> <kbd>Y</kbd> or <kbd>Shift</kbd> <kbd>+</kbd> <kbd>Ctrl/⌘</kbd> <kbd>+</kbd> <kbd>Z</kbd> | Undo; redo |
+| <kbd>Space</kbd>; <kbd>B</kbd>; <kbd>E</kbd> | Toggle brush/eraser; brush; eraser |
+| <kbd>C</kbd>; <kbd>H</kbd>; <kbd>N</kbd> | Centre tool; pull tool; new layer |
+| <kbd>[</kbd> / <kbd>]</kbd>; <kbd>Shift</kbd> <kbd>+</kbd> <kbd>[</kbd> / <kbd>]</kbd> | Brush size; brush hardness |
+| <kbd>Delete</kbd>; <kbd>M</kbd> | Clear current layer; show painted areas |
+| <kbd>1–5</kbd>; <kbd>P</kbd> | Choose preset; play/pause |
+| <kbd>+</kbd> / <kbd>−</kbd> / <kbd>0</kbd>; <kbd>mouse wheel</kbd> | Zoom in/out, fit; zoom |
+| <kbd>Middle mouse drag</kbd> | Pan view |
+| <kbd>Ctrl/⌘</kbd> <kbd>+</kbd> <kbd>V</kbd>; <kbd>Ctrl/⌘</kbd> <kbd>+</kbd> <kbd>S</kbd> | Paste image or URL; export |
+| <kbd>?</kbd> | Show or hide shortcuts |
 
 ## Development
 
