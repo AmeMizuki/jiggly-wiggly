@@ -1,6 +1,8 @@
 # jiggly-wiggly
 
-[English](README.md)
+[English](README.md) | **繁體中文**
+
+[線上使用 jiggly-wiggly](https://amemizuki.github.io/jiggly-wiggly/)
 
 在瀏覽器中塗抹圖片，讓選取的區域晃動。支援滑鼠、觸控筆和觸控操作。
 

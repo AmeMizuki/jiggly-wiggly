@@ -1,6 +1,8 @@
 # jiggly-wiggly
 
-[繁體中文](README.zh-TW.md)
+**English** | [繁體中文](README.zh-TW.md)
+
+[Try jiggly-wiggly](https://amemizuki.github.io/jiggly-wiggly/)
 
 A browser-based tool for painting animated wobble onto images. Works with a mouse, pen, or touch.
 
