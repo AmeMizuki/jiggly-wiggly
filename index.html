@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ffd029">
+<title>jiggly-wiggly</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M9 9h14l4 16H5z' fill='%23ffd029'/%3E%3Cpath d='M9 7h14l1.4 6H7.6z' fill='%237a2d0c'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/src/style.css">
+</head>
+<body>
+<svg width="0" height="0" class="sprite" aria-hidden="true">
+  <symbol id="i-brush" viewBox="0 0 24 24"><path d="M20 4 10.500 13.500M8.500 14c-2.200 0-3.500 1.600-3.500 3.500 0 1.200-.8 2-2 2.300 1.200.8 2.800 1.200 4.300 1.200 2.500 0 4.200-1.500 4.200-3.700 0-1.900-1.300-3.300-3-3.300Z"/></symbol>
+  <symbol id="i-eraser" viewBox="0 0 24 24"><path d="m13.500 4.500 6 6-9 9h-4l-3-3a1.400 1.400 0 0 1 0-2zM9 9l6 6M10.500 19.500H21"/></symbol>
+  <symbol id="i-hand" viewBox="0 0 24 24"><path d="M8 13V6.500a1.500 1.500 0 0 1 3 0V11V4.500a1.500 1.500 0 0 1 3 0V11V6a1.500 1.500 0 0 1 3 0v6V9a1.500 1.500 0 0 1 3 0v5.500c0 3.600-2.400 6.500-6.300 6.500-2.900 0-4.500-1.200-6-3.500l-3-4.800a1.500 1.500 0 0 1 2.500-1.600z"/></symbol>
+  <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2.500" y="6" width="19" height="12.500" rx="2"/><path d="M6.500 10h.01M10.200 10h.01M13.800 10h.01M17.500 10h.01M8 14.500h8"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M8 5 4 9l4 4M4 9h10a5.5 5.5 0 0 1 0 11H9"/></symbol>
+  <symbol id="i-redo" viewBox="0 0 24 24"><path d="m16 5 4 4-4 4M20 9H10a5.5 5.5 0 0 0 0 11h5"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.500v15l12-7.500z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M4 4l16 16M9.500 6a9 9 0 0 1 2.500-.5C18 5.500 21.500 12 21.500 12a16 16 0 0 1-3 3.700M6 7.700A16 16 0 0 0 2.500 12S6 18.500 12 18.500a9 9 0 0 0 4-1M10 10a3 3 0 0 0 4 4"/></symbol>
+  <symbol id="i-center" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.500"/><path d="M12 2.500v5M12 16.500v5M2.500 12h5M16.500 12h5M12 12h.01"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.500 7h15M9.500 7V4.500h5V7M6.500 7l.8 12.500h9.400L17.500 7M10.300 10.500v5.500M13.700 10.500v5.500"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M3 12h18M15 6l6 6-6 6"/></symbol>
+</svg>
+
+<header class="bar">
+  <h1><span data-i18n="appName"></span></h1>
+  <button class="btn" type="button" popovertarget="paste" data-i18n="open"></button>
+  <button class="btn quiet" id="lang" type="button"></button>
+  <button class="icon hover-only" type="button" popovertarget="keys" data-i18n-aria="keysOpen" data-key="?"><svg><use href="#i-keyboard"/></svg></button>
+</header>
+
+<div class="pop" id="paste" popover role="dialog" data-i18n-aria="open">
+  <label class="btn pick"><input type="file" id="file" accept="image/*" class="vh"><span data-i18n="pickFile"></span></label>
+  <p id="pasteLabel" data-i18n="pasteLabel"></p>
+  <div class="paste-box" id="pasteBox" contenteditable="true" role="textbox" aria-labelledby="pasteLabel" spellcheck="false" autocapitalize="off"></div>
+  <div class="pop-row">
+    <button class="btn quiet" id="pasteGo" type="button" data-i18n="pasteGo"></button>
+    <button class="btn quiet" id="clip" type="button" data-i18n="clip"></button>
+  </div>
+  <p class="note" id="pasteNote" role="status"></p>
+  <button class="link" id="proxy" type="button" data-i18n="proxy" hidden></button>
+</div>
+
+<div class="pop" id="keys" popover role="dialog" data-i18n-aria="keysOpen">
+  <dl>
+    <div><dt><kbd>Ctrl</kbd><kbd>Z</kbd></dt><dd data-i18n="undo"></dd></div>
+    <div><dt><kbd>Ctrl</kbd><kbd>Y</kbd></dt><dd data-i18n="redo"></dd></div>
+    <div><dt><kbd>Space</kbd></dt><dd data-i18n="keySwap"></dd></div>
+    <div><dt><kbd>B</kbd><kbd>E</kbd></dt><dd><span data-i18n="brush"></span> / <span data-i18n="eraser"></span></dd></div>
+    <div><dt><kbd>C</kbd></dt><dd data-i18n="center"></dd></div>
+    <div><dt><kbd>H</kbd></dt><dd data-i18n="hand"></dd></div>
+    <div><dt><kbd>N</kbd></dt><dd data-i18n="layerAdd"></dd></div>
+    <div><dt><kbd>[</kbd><kbd>]</kbd></dt><dd data-i18n="keySize"></dd></div>
+    <div><dt><kbd>Shift</kbd><kbd>[</kbd><kbd>]</kbd></dt><dd data-i18n="keyHardness"></dd></div>
+    <div><dt><kbd>Delete</kbd></dt><dd data-i18n="keyClear"></dd></div>
+    <div><dt><kbd>M</kbd></dt><dd data-i18n="keyShow"></dd></div>
+    <div><dt><kbd>1</kbd>–<kbd>5</kbd></dt><dd data-i18n="keyPreset"></dd></div>
+    <div><dt><kbd>P</kbd></dt><dd data-i18n="keyPlay"></dd></div>
+    <div><dt><kbd>+</kbd><kbd>-</kbd><kbd>0</kbd> / <kbd data-i18n="wheel"></kbd></dt><dd data-i18n="keyZoom"></dd></div>
+    <div><dt><kbd data-i18n="middle"></kbd></dt><dd data-i18n="keyPan"></dd></div>
+    <div><dt><kbd>Ctrl</kbd><kbd>V</kbd></dt><dd data-i18n="keyPaste"></dd></div>
+    <div><dt><kbd>Ctrl</kbd><kbd>S</kbd></dt><dd data-i18n="keyExport"></dd></div>
+    <div><dt><kbd>?</kbd></dt><dd data-i18n="keyHelp"></dd></div>
+  </dl>
+</div>
+
+<main class="stage" id="stage">
+  <p class="hint" id="hint" role="status"></p>
+  <div class="fit" id="fit">
+    <canvas id="view" role="img" data-i18n-aria="canvas"></canvas>
+    <div class="pivot" id="pivot" hidden></div>
+    <div class="ring" id="ring" hidden></div>
+  </div>
+  <label class="check"><input type="checkbox" id="show" class="vh"><svg><use href="#i-eye"/></svg><span data-i18n="showArea"></span></label>
+  <div class="zoom">
+    <button class="icon" id="zoomOut" type="button" data-i18n-aria="zoomOut" data-key="-"><svg><use href="#i-minus"/></svg></button>
+    <button class="text" id="zoomFit" type="button" data-i18n-aria="zoomFit" data-key="0">100%</button>
+    <button class="icon" id="zoomIn" type="button" data-i18n-aria="zoomIn" data-key="+"><svg><use href="#i-plus"/></svg></button>
+  </div>
+  <p class="drop" aria-hidden="true" data-i18n="drop"></p>
+</main>
+
+<section class="layers" data-i18n-aria="layers">
+  <h2 data-i18n="layers"></h2>
+  <fieldset class="chips" id="layers"><legend class="vh" data-i18n="layers"></legend></fieldset>
+  <div class="group">
+    <button class="icon" id="layerAdd" type="button" data-i18n-aria="layerAdd" data-key="N"><svg><use href="#i-plus"/></svg></button>
+    <button class="icon" id="layerHide" type="button"><svg><use href="#i-eye"/></svg></button>
+    <button class="icon" id="layerDrop" type="button" data-i18n-aria="layerDrop"><svg><use href="#i-trash"/></svg></button>
+  </div>
+</section>
+
+<section class="tools" data-i18n-aria="tools">
+  <fieldset class="seg">
+    <legend class="vh" data-i18n="tools"></legend>
+    <label><input type="radio" name="tool" value="brush" checked class="vh"><span><svg><use href="#i-brush"/></svg><b data-i18n="brush"></b></span></label>
+    <label><input type="radio" name="tool" value="eraser" class="vh"><span><svg><use href="#i-eraser"/></svg><b data-i18n="eraser"></b></span></label>
+    <label><input type="radio" name="tool" value="center" class="vh"><span><svg><use href="#i-center"/></svg><b data-i18n="center"></b></span></label>
+    <label><input type="radio" name="tool" value="hand" class="vh"><span><svg><use href="#i-hand"/></svg><b data-i18n="hand"></b></span></label>
+  </fieldset>
+  <div class="slider" data-key="size" data-min="1" data-max="100" data-step="1"></div>
+  <div class="slider" data-key="hardness" data-min="5" data-max="100" data-step="1"></div>
+  <div class="slider" data-key="focus" data-min="0" data-max="100" data-step="1"></div>
+  <div class="slider" data-key="spring" data-min="0" data-max="100" data-step="1"></div>
+  <div class="group">
+    <button class="icon" id="undo" type="button" data-i18n-aria="undo" data-key="Ctrl+Z"><svg><use href="#i-undo"/></svg></button>
+    <button class="icon" id="redo" type="button" data-i18n-aria="redo" data-key="Ctrl+Y"><svg><use href="#i-redo"/></svg></button>
+  </div>
+  <div class="group paint-only">
+    <button class="text" id="fill" type="button" data-i18n="fill"></button>
+    <button class="text" id="clear" type="button" data-i18n="clear"></button>
+  </div>
+</section>
+
+<aside class="panel">
+  <div class="scroll">
+    <section class="styles">
+      <h2 data-i18n="style"></h2>
+      <fieldset class="presets" id="presets"><legend class="vh" data-i18n="style"></legend></fieldset>
+    </section>
+    <section class="adjust">
+      <div class="head"><h2 data-i18n="adjust"></h2><button class="text" id="reset" type="button" data-i18n="reset" hidden></button></div>
+      <div class="trace">
+        <button class="icon" id="play" type="button"><svg><use href="#i-pause"/></svg></button>
+        <svg id="trace" viewBox="0 0 200 40" preserveAspectRatio="none" aria-hidden="true"><path/><line y1="0" y2="40"/></svg>
+        <p id="loopInfo"></p>
+      </div>
+      <div id="sliders"></div>
+    </section>
+  </div>
+  <form class="export" id="export">
+    <h2 data-i18n="output"></h2>
+    <fieldset class="seg wide">
+      <legend class="vh" data-i18n="format"></legend>
+      <label><input type="radio" name="format" value="gif" checked class="vh"><span>GIF</span></label>
+      <label><input type="radio" name="format" value="webp" class="vh"><span>WebP</span></label>
+      <label><input type="radio" name="format" value="webm" class="vh"><span>WebM</span></label>
+    </fieldset>
+    <div class="fields">
+      <label><span data-i18n="seconds"></span><select id="seconds"></select></label>
+      <label><span data-i18n="fps"></span><select id="fps"><option>8</option><option>10</option><option>12</option><option selected>15</option></select></label>
+      <label><span data-i18n="longEdge"></span><select id="edge"><option>360</option><option>480</option><option selected>720</option><option>1080</option></select></label>
+    </div>
+    <button class="go" id="go" type="submit"><span id="goText"></span></button>
+    <p class="result" id="result" role="status"></p>
+  </form>
+</aside>
+
+<fieldset class="tabs">
+  <legend class="vh" data-i18n="panes"></legend>
+  <label><input type="radio" name="pane" value="paint" checked class="vh"><span data-i18n="panePaint"></span></label>
+  <label><input type="radio" name="pane" value="style" class="vh"><span data-i18n="style"></span></label>
+  <label><input type="radio" name="pane" value="adjust" class="vh"><span data-i18n="adjust"></span></label>
+  <label><input type="radio" name="pane" value="output" class="vh"><span data-i18n="output"></span></label>
+</fieldset>
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>
