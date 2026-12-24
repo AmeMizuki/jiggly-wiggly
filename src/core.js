@@ -1,7 +1,7 @@
 // Pure logic: mask painting, motion field, wobble physics, animated-WebP muxing. No DOM.
 
 export const MASK_SIZE = 400;
-export const MAX_LAYERS = 6;
+export const MAX_LAYERS = 16;
 export const MAX_SECONDS = 5;
 export const MAX_FPS = 15;
 export const TAU = 2 * Math.PI;
@@ -21,17 +21,46 @@ export const RANGES = {
   swell: [0, 100, 1],
   damping: [0, 100, 1],
   soften: [0, 100, 1],
+  inX: [0, 100, 1],
+  inY: [0, 100, 1],
+  tilt: [0, 100, 1],
+  gel: [0, 100, 1],
+  bump: [0, 100, 1],
+  delay: [0, 100, 1],
 };
+/** Settings of one pendulum, on the scales Live2D uses for them. */
+export const LINK_RANGES = {
+  length: [2, 30, 0.5],
+  mobility: [0.5, 1, 0.01],
+  reaction: [0.5, 2, 0.05],
+  settle: [0.3, 3, 0.1],
+};
+export const MAX_LINKS = 4;
 
 const preset = (power, speed, angle, sway, orbit, floppy, squash, swell, damping, focus) =>
   ({ power, speed, angle, sway, orbit, floppy, squash, swell, damping, focus });
+const link = (length, mobility, reaction, settle) => ({ length, mobility, reaction, settle });
+
+/** Ready-made curves for the designer: keys [when in the beat 0..1, how far -1..1]. */
+export const SHAPES = {
+  flat: [[0, 0]],
+  smooth: [[0, 0], [0.25, 1], [0.5, 0], [0.75, -1]],
+  hop: [[0, 0], [0.08, 0.6], [0.2, 1], [0.32, 0.6], [0.4, 0]],
+  snap: [[0, -1], [0.38, -1], [0.5, 1], [0.88, 1]],
+};
+export const MAX_KEYS = 12;
 
 export const PRESETS = {
-  jelly:   preset(70, 2.0, 0, 90, 50, 75, 60, 0, 8, 40),
-  bounce:  preset(66, 2.0, 90, 100, 0, 20, 30, 0, 30, 50),
+  // Those with links are pendulum rigs, see bakeRig()
+  run:    { move: 'run', speed: 1, inX: 55, inY: 80, tilt: 45, links: [link(8, 0.92, 1, 1.6), link(6, 0.92, 1, 1.4)], power: 90, squash: 85, gel: 35, focus: 28 },
+  bounce: { speed: 0.7, inX: 0, inY: 100, tilt: 0, links: [link(9, 0.92, 1, 2), link(6, 0.92, 1, 1.6)], power: 90, squash: 80, gel: 45, focus: 28 },
   swing:   preset(65, 0.8, 0, 100, 0, 70, 25, 0, 0, 35),
   breathe: preset(55, 0.35, 90, 20, 0, 20, 0, 100, 0, 40),
   pull:    preset(50, 0.4, 0, 0, 0, 60, 40, 0, 0, 40), // replays a pull, see bakePull(); only floppy, squash and focus count
+  custom: {
+    curves: { x: SHAPES.smooth, y: SHAPES.hop, tilt: SHAPES.flat, puff: SHAPES.flat },
+    speed: 0.7, inX: 60, inY: 95, tilt: 50, links: [link(9, 0.92, 1, 1.8), link(6, 0.92, 1, 1.5)], power: 90, squash: 80, swell: 60, gel: 40, focus: 28,
+  },
 };
 
 /* ---------- wobble physics ---------- */
@@ -60,7 +89,8 @@ export const MAX_LAG = 0.3; // how far the rim trails the centre at floppy 100, 
 export function loopInfo(p, seconds, fps) {
   seconds = clamp(seconds, 1, MAX_SECONDS);
   const frames = Math.round(seconds * clamp(fps, 1, MAX_FPS));
-  const cycles = clamp(Math.round(p.speed * seconds), 1, Math.max(1, Math.floor(frames / 5)));
+  // A stride has two landings, so it needs twice the frames to be seen
+  const cycles = clamp(Math.round(p.speed * seconds), 1, Math.max(1, Math.floor(frames / (p.move === 'run' ? 8 : 5))));
   const zeta = p.damping ? 0.02 + 0.0018 * p.damping : 0.15;
   return { frames, seconds, cycles, zeta, hits: p.damping ? Math.max(1, Math.round((cycles * zeta) / 0.3)) : 0 };
 }
@@ -118,7 +148,185 @@ export function poseAt(p, table, u, cycles, gain = 1) {
     wave[j * 2] = dx * a - dy * c;
     wave[j * 2 + 1] = dy * a + dx * c;
   }
-  return { wave, swell: (1.6 * k * p.swell * read(u, 0)) / 100, squash: p.squash / 100 };
+  return addPoses({ wave, swell: (1.6 * k * p.swell * read(u, 0)) / 100, ...trailing(wave, p.squash) });
+}
+/** Shape of a layer without pendulums: it rolls and stretches a little after it moved. */
+export const trailing = (wave, squash) => ({ roll: wave[WAVE - 1], stretch: (wave[WAVE] * squash) / 100 });
+
+/* ---------- pendulum rig ---------- */
+
+// Every layer is a soft weight strapped to a body: held along its top, heaviest at the bottom.
+// The pendulums carry it; one more pair of springs is its mass, which arrives late, rolls it
+// over (x) and pulls it long or piles up in it (y). Its surface always stays smooth.
+// gel is how firm it is: 0 is soft and sways on and on, 100 springs back and is done.
+
+/** Scales a move down to stay within cap: hardly at all while it is small. */
+const limit = (x, y, cap, sharp = 3) => (1 + (Math.hypot(x, y) / cap) ** sharp) ** (-1 / sharp);
+const REACH = 0.48; // nothing moves further than this many radii, or the picture folds
+const STRETCH = 0.2; // nor does the rim get further than this from the centre
+const TOGETHER = 0.62;
+const TIGHT = 1.5; // the strap gives this much less downwards than the weight can fly up
+const ARC = 0.4; // hanging, it rises a little wherever it swings to
+const HOP = 0.42, STEP = 0.28; // seconds in the air, and to step aside
+const SWOLLEN = 0.85; // how much of the room being blown up takes, see addPoses()
+const BRIM = 2.5; // and being wide while pushed aside, which bends the upper corner most
+
+/** Value of a closed curve through keys [t, v] at t (0..1). Never swings past its keys. */
+export function curveAt(keys, t) {
+  const n = keys.length;
+  if (n === 1) return keys[0][1];
+  t -= Math.floor(t);
+  const key = (i) => { const turns = Math.floor(i / n), [at, v] = keys[i - turns * n]; return [at + turns, v]; };
+  let i = keys.findIndex(([at]) => at > t) - 1;
+  if (i === -2) i = n - 1; // past the last key
+  const slope = (a, b) => (b[1] - a[1]) / (b[0] - a[0]);
+  const tangent = (k) => {
+    const s = slope(key(k - 1), key(k)), z = slope(key(k), key(k + 1));
+    return s * z <= 0 ? 0 : (2 * s * z) / (s + z);
+  };
+  const [t0, v0] = key(i), [t1, v1] = key(i + 1), d = t1 - t0, f = (t - t0) / d, g = 1 - f;
+  return v0 * (1 + 2 * f) * g * g + v1 * (1 + 2 * g) * f * f + d * f * g * (tangent(i) * g - tangent(i + 1) * f);
+}
+
+/**
+ * How the body carrying the layer moves at u (0..1 through the clip): [x, y] in radii, how far it tips over
+ * and how far it is blown up. Curves are the user's own design. A run is one stride per beat: over one foot,
+ * over the other, landing on each. Otherwise it hops, steps aside, waits, and steps back, the next beat to the other side.
+ */
+export function bodyAt({ inX, inY, tilt, curves, move }, { cycles, seconds }, u) {
+  const beat = (u - Math.floor(u)) * cycles, k = Math.floor(beat), f = beat - k, size = k % 2 ? -0.8 : 1;
+  if (curves) {
+    const [x, y, lean, puff] = ['x', 'y', 'tilt', 'puff'].map((c) => curveAt(curves[c], f));
+    return [(0.6 * x * inX) / 100, (-0.5 * y * inY) / 100, (0.3 * lean * tilt) / 100, puff];
+  }
+  if (move === 'run') {
+    const side = Math.sin(TAU * f), h = (2 * f) % 1;
+    return [(0.45 * side * inX) / 100, (-1.5 * h * (1 - h) * (f < 0.5 ? 1 : 0.85) * inY) / 100, (0.3 * side * tilt) / 100, 0];
+  }
+  const step = Math.min(0.5, (STEP * cycles) / seconds), hop = Math.min(0.6, (HOP * cycles) / seconds);
+  const ease = (t) => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
+  const out = size * (ease(f / step) - ease((f - 0.5) / step)), h = Math.min(1, f / hop);
+  return [(0.6 * out * inX) / 100, (-2 * Math.abs(size) * h * (1 - h) * inY) / 100, (0.3 * out * tilt) / 100, 0];
+}
+
+const mix = (a, b, f) => a + (b - a) * f;
+/** Turns settings into what the simulation runs on. Swings faster than maxHz would flicker in the export. */
+export function tuneLinks(links, gel = 40, maxHz = 3) {
+  const g = gel / 100, tuned = links.map((l) => tuneLink(l, g, maxHz)), { w, zeta } = tuned.at(-1);
+  return {
+    links: tuned,
+    mass: { w: w * mix(1.05, 1.7, g), zeta: zeta * mix(0.5, 1.2, g) },
+  };
+}
+const tuneLink = ({ length, mobility, reaction, settle }, g, maxHz) => {
+  const own = (TAU * 4.2) / Math.sqrt(length), w = Math.min(TAU * maxHz, own * reaction);
+  // A quicker reaction gets a harder kick, so it changes the speed of a swing and not its size
+  return { w, zeta: settle * (0.1 + 0.4 * (1 - mobility)) * mix(0.8, 1.3, g), kick: ((mobility - 0.4) / 0.5) * (w / own) };
+};
+/** One pair of springs per pendulum, then the mass. */
+export const restLinks = (n) => Array.from({ length: n + 1 }, () => [axis(), axis()]);
+/** The strap: pulled down it soon gets tight, thrown up it goes slack and only gravity brings the weight back. */
+const tension = (down) => (down > 0 ? 1 + 1.2 * down : 1 / (1 - 1.2 * down));
+
+/**
+ * Moves a chain of pendulums on by dt. Each hangs on the one before it, which it does not pull back;
+ * dvx, dvy: change of the body's velocity, which they resist. lean: where they hang when it tips over.
+ */
+export function stepLinks(state, { links: tuned, mass }, dvx, dvy, lean, dt) {
+  let x = 0, y = 0;
+  for (let i = 0; i < tuned.length; i++) {
+    const [sx, sy] = state[i], { w, zeta, kick } = tuned[i];
+    sx.va -= dvx * kick;
+    sy.va -= dvy * kick;
+    settleAxis(sx, x + lean / tuned.length, w, zeta, dt);
+    settleAxis(sy, y, w * Math.sqrt(tension(sy.a - y)), zeta, dt);
+    // Bounded, or pendulums of equal length rock each other up without end
+    const k = limit(sx.a, sy.a, 1);
+    x = sx.a * k;
+    y = sy.a * k;
+  }
+  const [roll, pile] = state[tuned.length];
+  settleAxis(roll, x, mass.w, mass.zeta, dt);
+  settleAxis(pile, y, 1.2 * mass.w, mass.zeta, dt);
+}
+
+/**
+ * Adds up what moves a layer. Moving, rolling, stretching and being pressed are each fine, but all of them
+ * at their furthest would fold the picture, so the sum gives way.
+ * press: flattened along one direction and as much wider across it, as (cos, sin) of twice its angle.
+ */
+export function addPoses(...poses) {
+  const wave = new Float32Array(WAVE * 2), press = [0, 0];
+  let swell = 0, roll = 0, stretch = 0;
+  for (const p of poses) {
+    for (let i = 0; i < wave.length; i++) wave[i] += p.wave[i];
+    swell += p.swell ?? 0;
+    roll += p.roll ?? 0;
+    stretch += p.stretch ?? 0;
+    for (const c of [0, 1]) press[c] += p.press?.[c] ?? 0;
+  }
+  const all = Math.max(Math.hypot(wave[0], wave[1]), Math.hypot(wave[WAVE * 2 - 2], wave[WAVE * 2 - 1]))
+    + 0.35 * Math.abs(roll) + Math.abs(stretch) + BRIM * Math.max(0, -stretch) * Math.abs(wave[0]) + SWOLLEN * Math.abs(swell) + 1.5 * Math.hypot(...press);
+  const k = limit(all, 0, TOGETHER, 8);
+  return {
+    wave: wave.map((v) => v * k), swell: swell * k, roll: roll * k, stretch: stretch * k,
+    press: press.map((v) => v * k), pulls: poses.flatMap((p) => p.pulls ?? []),
+  };
+}
+
+/** Pose of a rig. at(i, c): offset of pendulum i, after the last the mass; the first moves the rim, the last the centre. */
+export function rigPose(at, count, { power, squash, swell = 0 }, puff = 0) {
+  const wave = new Float32Array(WAVE * 2);
+  for (let j = 0; j < WAVE; j++) {
+    const far = j / (WAVE - 1), s = (1 - far) * (count - 1), i = Math.min(Math.floor(s), Math.max(0, count - 2)), f = s - i;
+    const mix = (c) => at(i, c) + (f && (at(i + 1, c) - at(i, c)) * f);
+    const x = (mix(0) * power) / 100, y = (mix(1) * power) / 100, k = limit(x, y * (1 + squash / 220) * (y > 0 ? TIGHT : 1), REACH); // squashing folds sooner
+    if (!j) { wave[0] = x * k; wave[1] = y * k - ARC * (x * k) ** 2; continue; }
+    const dx = x * k - wave[0], dy = y * k - wave[1], near = limit(dx, dy, STRETCH * far);
+    wave[j * 2] = wave[0] + dx * near;
+    wave[j * 2 + 1] = wave[1] + dy * near;
+  }
+  let roll = (at(count, 0) * power) / 100, stretch = (at(count, 1) * power) / 100;
+  roll *= limit(roll, 0, REACH);
+  stretch *= (limit(stretch * (stretch > 0 ? TIGHT : 1), 0, REACH) * squash) / 100;
+  return addPoses({ wave, swell: (0.45 * puff * swell * power) / 1e4, roll, stretch });
+}
+
+/**
+ * Runs the pendulums under a body that repeats its motion every clip until theirs repeats too.
+ * Per sample: body x, y, tilt, puff, then x, y of each pendulum and the mass, all relative to the body.
+ */
+export function bakeRig(p, loop, samples = loop.frames * 4) {
+  const { frames, seconds } = loop, tuned = tuneLinks(p.links, p.gel, frames / seconds / 5), state = restLinks(p.links.length);
+  const sub = Math.ceil((240 * seconds) / samples), steps = samples * sub, dt = seconds / steps;
+  const body = Array.from({ length: steps }, (_, i) => bodyAt(p, loop, i / steps));
+  const slowest = Math.min(...[...tuned.links, tuned.mass].map(({ w, zeta }) => w * zeta));
+  const warmup = Math.ceil(24 / (slowest * seconds));
+  const width = rigWidth(p.links.length), out = new Float32Array(samples * width);
+  for (let lap = 0; lap <= warmup + 1; lap++) {
+    for (let i = 0; i < steps; i++) {
+      const here = body[i], next = body[(i + 1) % steps], past = body[(i + steps - 1) % steps];
+      if (lap >= warmup && i % sub === 0) {
+        // One round fades into the next, so the ends meet even where a slack strap never quite repeats itself
+        const at = (i / sub) * width, share = lap === warmup ? i / steps : 1 - i / steps;
+        [...here, ...state.flatMap(([x, y]) => [x.a, y.a])].forEach((v, c) => { out[at + c] += v * share; });
+      }
+      stepLinks(state, tuned, (next[0] - 2 * here[0] + past[0]) / dt, (next[1] - 2 * here[1] + past[1]) / dt, here[2], dt);
+    }
+  }
+  return out;
+}
+
+const rigWidth = (count) => 4 + 2 * (count + 1);
+/** One moment of a baked rig, laid out as bakeRig() says; u is 0..1 through the clip. */
+export function rigAt(table, count, u) {
+  const width = rigWidth(count), n = table.length / width, at = (u - Math.floor(u)) * n, i = Math.floor(at) % n, f = at - Math.floor(at);
+  return Array.from({ length: width }, (_, c) => table[i * width + c] * (1 - f) + table[((i + 1) % n) * width + c] * f);
+}
+
+export function poseRig(p, table, u, gain = 1) {
+  const now = rigAt(table, p.links.length, u);
+  return rigPose((i, c) => now[4 + i * 2 + c], p.links.length, { ...p, power: p.power * gain }, now[3]);
 }
 
 /** Whole-unit frame durations whose sum never drifts from i/fps (GIF can only store 1/100 s). */
@@ -151,7 +359,21 @@ export function stamp(mask, w, h, x0, y0, x1, y1, r, hardness, erase) {
   }
 }
 
+const HANG = 0.5;
+const STEEPEST = 1.4; // how much further than the next texel one may move, in texels per radius of motion
 export const coreRatio = (hardness) => 0.25 + 0.6 * hardness;
+
+export const RAYS = 64; // directions in which a layer's outline is measured
+
+// Layers are worked out one after the other, so they share the memory for it
+let scratch = null;
+function shared(n) {
+  if (scratch?.seen.length !== n) {
+    const floats = () => new Float32Array(n);
+    scratch = { seen: new Uint8Array(n), queue: new Int32Array(n), a: floats(), b: floats(), depth: floats(), dome: floats(), away: floats(), turn: floats() };
+  }
+  return scratch;
+}
 
 /**
  * Turns one layer's painted mask into what the shader needs, 4 floats per texel:
@@ -164,8 +386,7 @@ export const coreRatio = (hardness) => 0.25 + 0.6 * hardness;
 export function createField(w, h) {
   const n = w * h;
   const data = new Float32Array(n * 4);
-  const seen = new Uint8Array(n), queue = new Int32Array(n);
-  const a = new Float32Array(n), b = new Float32Array(n), depth = new Float32Array(n), dome = new Float32Array(n);
+  const { seen, queue, a, b, depth, dome, away, turn } = shared(n);
 
   // Chamfer distance from every painted texel to the nearest unpainted one
   function measureDepth(mask) {
@@ -203,8 +424,7 @@ export function createField(w, h) {
     }
   }
 
-  const away = new Float32Array(n), turn = new Float32Array(n);
-  const RAYS = 64, ray = new Float32Array(RAYS), reach = new Float32Array(RAYS);
+  const ray = new Float32Array(RAYS), reach = new Float32Array(RAYS);
 
   /** Falls from 1 at the centre to 0 at the rim, whatever the outline: every ray is measured on its own. */
   function raiseDome({ from, to, cx, cy }, power) {
@@ -223,7 +443,9 @@ export function createField(w, h) {
     for (let k = from; k < to; k++) {
       const i = queue[k], at = turn[i] - 0.5, r = Math.floor(at), f = at - r;
       const far = reach[r % RAYS] * (1 - f) + reach[(r + 1) % RAYS] * f;
-      const c = Math.max(0, 1 - away[i] / far);
+      // Below the centre hangs the weight: down there all of it moves as one, almost to the rim
+      const down = Math.max(0, ((i - (i % w)) / w + 0.5 - cy) / Math.max(1, away[i]));
+      const c = clamp((1 - away[i] / far) * (1 + HANG * down), 0, 1);
       dome[i] = (c * c * (3 - 2 * c)) ** power;
     }
   }
@@ -234,6 +456,8 @@ export function createField(w, h) {
     radius: 1,
     /** Texel bounds [x0,y0,x1,y1) of everything that moves, or null when nothing is painted. */
     bounds: null,
+    /** The island around the centre, as others bump into it: x, y, how far it moves per radius of motion, and its outline per ray. */
+    body: null,
     /** focus 0 moves the whole area alike, 100 little but the centre. pivot: [x, y] in texels. */
     update(mask, { soften, focus }, pivot) {
       for (let i = 0; i < n; i++) a[i] = mask[i] / 255;
@@ -265,11 +489,13 @@ export function createField(w, h) {
         const count = tail - from;
         islands.push({ from, to: tail, deepest, near, peak, cx: sx / count, cy: sy / count });
       }
-      if (pivot && islands.length) {
-        const own = islands.reduce((p, q) => (q.near < p.near ? q : p));
-        [own.cx, own.cy] = pivot;
+      const own = islands.length ? islands.reduce((p, q) => ((pivot ? q.near < p.near : q.to - q.from > p.to - p.from) ? q : p)) : null;
+      if (own && pivot) [own.cx, own.cy] = pivot;
+      this.body = own && { x: own.cx, y: own.cy, span: 1, outline: null };
+      for (const island of islands) {
+        raiseDome(island, focus / 50);
+        if (island === own) this.body.outline = reach.slice();
       }
-      for (const island of islands) raiseDome(island, focus / 50);
       boxT(dome, b, w, h, 2);
       boxT(b, dome, h, w, 2);
 
@@ -277,7 +503,8 @@ export function createField(w, h) {
       for (let i = 0; i < n; i++) data[i * 4 + 3] = mask[i] / 255;
       this.radius = 1;
       let x0 = w, y0 = h, x1 = 0, y1 = 0;
-      for (const { from, to, deepest, peak, cx, cy } of islands) {
+      for (const island of islands) {
+        const { from, to, deepest, peak, cx, cy } = island;
         // Fade out inside the painted shape, never beyond it: erased texels stay at exactly 0
         const fade = Math.min(2 * r, deepest);
         let most = 1e-6;
@@ -289,8 +516,11 @@ export function createField(w, h) {
         // Narrow shapes move less far than wide ones, or the picture beside them would fold over
         const R = Math.max(1, Math.min(Math.sqrt((to - from) / Math.PI), 1.1 * deepest));
         this.radius = Math.max(this.radius, R);
+        if (island === own) this.body.span = R * peak;
         for (let k = from; k < to; k++) {
-          const i = queue[k], x = i % w, y = (i - x) / w, A = (a[i] * R * peak) / most;
+          const i = queue[k], x = i % w, y = (i - x) / w;
+          const full = (a[i] * R * peak) / most, rim = STEEPEST * depth[i];
+          const A = full * limit(full, 0, rim, 6); // a steeper rim would fold the picture over
           data[i * 4] = A;
           data[i * 4 + 1] = (A * (x + 0.5 - cx)) / R;
           data[i * 4 + 2] = (A * (y + 0.5 - cy)) / R;

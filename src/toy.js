@@ -1,5 +1,5 @@
 // What a layer does when it is handled: thrown around with the picture, or pulled and let go. No DOM.
-import { MAX_LAG, TAU, WAVE, axis, settleAxis } from './core.js';
+import { MAX_LAG, TAU, WAVE, addPoses, axis, restLinks, rigPose, settleAxis, stepLinks, trailing, tuneLinks } from './core.js';
 
 export const MAX_PULLS = 8; // over all layers together
 const STEP = 1 / 240;
@@ -22,14 +22,19 @@ export function createToy() {
     pulls: [],
     /** Offset of the whole layer now and ever further back, see WAVE. */
     wave: new Float32Array(WAVE * 2),
+    roll: 0, stretch: 0,
     active: false,
+    /** Pendulums of a rigged layer, shaken by hand; see stepLinks(). */
+    links: [],
 
     clear() {
       for (const s of [x, y]) Object.assign(s, axis());
       vx = vy = 0;
       trail.fill(0);
       this.wave.fill(0);
+      this.roll = this.stretch = 0;
       this.pulls.length = 0;
+      this.links = [];
       this.active = false;
     },
 
@@ -45,17 +50,21 @@ export function createToy() {
       return pull;
     },
 
-    /** seconds since the last call, picture velocity in radii/s; spring: how long it keeps wobbling. */
-    step(seconds, pictureX, pictureY, { spring, floppy }) {
-      const zeta = springiness(spring);
+    /** seconds since the last call, picture velocity in radii/s; spring: how long it keeps wobbling. A rig shakes by its own settings. */
+    step(seconds, pictureX, pictureY, { spring, floppy, links = [], power, squash = 0, gel }) {
+      const zeta = springiness(spring), tuned = links.length && tuneLinks(links, gel);
+      if (this.links.length !== links.length + 1) this.links = restLinks(links.length);
       const n = Math.max(1, Math.ceil(seconds / STEP - 1e-6)), dt = seconds / n;
       for (let i = 0; i < n; i++) {
         // Inertia: when the picture changes speed, what is on it wants to keep the old one
         const k = Math.min(1, dt * 30), dvx = (pictureX - vx) * k, dvy = (pictureY - vy) * k;
         vx += dvx;
         vy += dvy;
-        x.va -= dvx;
-        y.va -= dvy;
+        if (links.length) stepLinks(this.links, tuned, dvx, dvy, 0, dt);
+        else {
+          x.va -= dvx;
+          y.va -= dvy;
+        }
         let tx = 0, ty = 0, held = false;
         for (const p of this.pulls) {
           if (!p.held) {
@@ -82,9 +91,15 @@ export function createToy() {
         this.wave[j * 2] = trail[at] * s;
         this.wave[j * 2 + 1] = trail[at + 1] * s;
       }
+      Object.assign(this, trailing(this.wave, squash));
+      if (links.length) {
+        const { wave, roll, stretch } = addPoses(this, rigPose((i, c) => this.links[i][c].a, links.length, { power, squash }));
+        this.wave.set(wave);
+        Object.assign(this, { roll, stretch });
+      }
       for (const p of this.pulls) [p.lx, p.ly] = [p.skin[0].a, p.skin[1].a];
       this.pulls = this.pulls.filter((p) => p.held || !p.skin.every((s) => quiet(s, 0.25)));
-      const moving = Math.hypot(vx, vy) > 0.01 || !quiet(x, 0.004) || !quiet(y, 0.004);
+      const moving = Math.hypot(vx, vy) > 0.01 || ![x, y, ...this.links.flat()].every((s) => quiet(s, 0.004));
       if (!moving && !this.pulls.length) this.clear();
       else this.active = true;
     },

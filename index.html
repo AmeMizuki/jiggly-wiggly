@@ -59,7 +59,7 @@
     <div><dt><kbd>Shift</kbd><kbd>[</kbd><kbd>]</kbd></dt><dd data-i18n="keyHardness"></dd></div>
     <div><dt><kbd>Delete</kbd></dt><dd data-i18n="keyClear"></dd></div>
     <div><dt><kbd>M</kbd></dt><dd data-i18n="keyShow"></dd></div>
-    <div><dt><kbd>1</kbd>–<kbd>5</kbd></dt><dd data-i18n="keyPreset"></dd></div>
+    <div><dt><kbd>1</kbd>–<kbd>6</kbd></dt><dd data-i18n="keyPreset"></dd></div>
     <div><dt><kbd>P</kbd></dt><dd data-i18n="keyPlay"></dd></div>
     <div><dt><kbd>+</kbd><kbd>-</kbd><kbd>0</kbd> / <kbd data-i18n="wheel"></kbd></dt><dd data-i18n="keyZoom"></dd></div>
     <div><dt><kbd data-i18n="middle"></kbd></dt><dd data-i18n="keyPan"></dd></div>
@@ -127,9 +127,29 @@
       <div class="head"><h2 data-i18n="adjust"></h2><button class="text" id="reset" type="button" data-i18n="reset" hidden></button></div>
       <div class="trace">
         <button class="icon" id="play" type="button"><svg><use href="#i-pause"/></svg></button>
-        <svg id="trace" viewBox="0 0 200 40" preserveAspectRatio="none" aria-hidden="true"><path/><line y1="0" y2="40"/></svg>
+        <svg id="trace" viewBox="0 0 200 40" preserveAspectRatio="none" aria-hidden="true"><path class="body"/><path/><line y1="0" y2="40"/></svg>
         <p id="loopInfo"></p>
       </div>
+      <h3 class="rig" data-i18n="rigInput"></h3>
+      <div class="design">
+        <fieldset class="seg wide" id="channels"><legend class="vh" data-i18n="rigInput"></legend></fieldset>
+        <div class="curve"><i id="curveTop"></i><i id="curveBottom"></i><div id="curve"></div></div>
+        <div class="shapes" id="shapes"><button class="icon" id="keyDrop" type="button" data-i18n-aria="keyDrop"><svg><use href="#i-trash"/></svg></button></div>
+        <p data-i18n="curveNote"></p>
+      </div>
+      <div id="inputs"></div>
+      <div class="rig pendulum">
+        <h3 data-i18n="rigModel"></h3>
+        <svg id="swing" viewBox="0 0 110 110" aria-hidden="true"></svg>
+        <div class="group">
+          <fieldset class="seg" id="links"><legend class="vh" data-i18n="rigModel"></legend></fieldset>
+          <button class="icon" id="linkAdd" type="button" data-i18n-aria="linkAdd"><svg><use href="#i-plus"/></svg></button>
+          <button class="icon" id="linkDrop" type="button" data-i18n-aria="linkDrop"><svg><use href="#i-minus"/></svg></button>
+        </div>
+        <p data-i18n="rigNote"></p>
+      </div>
+      <div class="rig" id="linkSliders"></div>
+      <h3 class="rig" data-i18n="rigOutput"></h3>
       <div id="sliders"></div>
     </section>
   </div>

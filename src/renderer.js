@@ -9,7 +9,8 @@ uniform sampler2DArray fields;     // see createField() in core.js, one slice pe
 uniform vec2 fieldSize, grid;
 uniform int layers;
 uniform vec2 wave[${MAX_LAYERS * WAVE}];
-uniform vec2 shape[${MAX_LAYERS}];       // swell, squash
+uniform vec3 shape[${MAX_LAYERS}];       // swell, roll, stretch
+uniform vec2 press[${MAX_LAYERS}];
 uniform vec3 pullSpot[${MAX_PULLS}];     // where it was grabbed, sigma
 uniform vec2 pullSkin[${MAX_PULLS}];
 out vec2 uv;
@@ -29,10 +30,16 @@ void main() {
     float s = min(length(q) / 1.5, 1.0) * ${WAVE - 1}.0;
     int k = min(int(s), ${WAVE - 2});
     vec2 m = mix(wave[i * ${WAVE} + k], wave[i * ${WAVE} + k + 1], s - float(k));
+    // A soft weight held along its top, see rigPose() in core.js. Mirrored in test/core.test.js
+    vec2 e = q / max(1.0, length(q));
+    float ahead = dot(e, m);
     d += f.x * (m
-      + vec2(-q.y, q.x) * m.x * 0.35                 // sideways it tips over
-      + vec2(q.x, -q.y) * m.y * shape[i].y           // upwards it gets slim and tall, downwards wide and flat
-      + q * shape[i].x);
+      - 0.6 * (m * dot(e, e) - e * ahead)            // what is in the way moves back along the sides
+      + 0.3 * m * ahead                              // and piles up against the side it runs to
+      + vec2(e.y, -e.x) * shape[i].y * 0.35          // the bottom swings out furthest
+      + vec2(-e.x * (1.0 - 0.6 * e.y), e.y) * shape[i].z // hanging it is long, slim on top and full below; thrown up, wide and full on top
+      + e * shape[i].x
+      - mat2(press[i].x, press[i].y, press[i].y, -press[i].x) * e); // flat where another layer pushes, wider across
   }
   vec2 at = rest * fieldSize;
   for (int i = 0; i < ${MAX_PULLS}; i++) {
@@ -161,20 +168,22 @@ export class Renderer {
   }
 
   /**
-   * poses: one { wave, swell, squash, pulls } per layer, in the order of setField().
+   * poses: one per layer, see addPoses() in core.js, in the order of setField().
    * marks shows the painted areas: { amount 0..1, time, current, tones: [r,g,b, 1/radius or 0] per layer }
    */
   draw(poses, marks = null) {
     const gl = this.gl;
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     gl.uniform1i(this.loc('layers'), poses.length);
-    const wave = new Float32Array(MAX_LAYERS * WAVE * 2), shape = new Float32Array(MAX_LAYERS * 2);
+    const wave = new Float32Array(MAX_LAYERS * WAVE * 2), shape = new Float32Array(MAX_LAYERS * 3), press = new Float32Array(MAX_LAYERS * 2);
     poses.forEach((p, i) => {
       wave.set(p.wave, i * WAVE * 2);
-      shape.set([p.swell, p.squash], i * 2);
+      shape.set([p.swell, p.roll, p.stretch], i * 3);
+      press.set(p.press, i * 2);
     });
     gl.uniform2fv(this.loc('wave'), wave);
-    gl.uniform2fv(this.loc('shape'), shape);
+    gl.uniform3fv(this.loc('shape'), shape);
+    gl.uniform2fv(this.loc('press'), press);
     const spot = new Float32Array(MAX_PULLS * 3).fill(1), skin = new Float32Array(MAX_PULLS * 2);
     poses.flatMap((p) => p.pulls).slice(0, MAX_PULLS).forEach((p, i) => {
       spot.set([p.x, p.y, p.sigma], i * 3);

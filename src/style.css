@@ -31,7 +31,7 @@ body {
 }
 fieldset, .panel, .scroll { position: relative; } /* contain the visually hidden inputs, or they stretch the page */
 h1, h2, p, fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
-h1, h2, b { font-weight: 400; }
+h1, h2, h3, b { font-weight: 400; }
 h2 { font-size: 17px; }
 button, input, select { font: inherit; color: inherit; }
 button, select, label { cursor: pointer; }
@@ -116,6 +116,7 @@ h1 { display: flex; align-items: center; gap: 12px; margin-right: auto; font-siz
 }
 .layers .group { margin-right: -8px; }
 .chips { grid-column: 1 / -1; grid-row: 2; display: flex; gap: 6px; margin: 0 -2px; padding: 2px; overflow-x: auto; scrollbar-width: none; }
+@media (min-width: 901px) and (min-height: 501px) { .chips { flex-wrap: wrap; max-height: 88px; overflow: hidden auto; scrollbar-width: thin; scrollbar-color: #cbbfb8 transparent; } }
 .chips label { position: relative; flex: none; }
 .chips span {
   display: flex; align-items: center; gap: 4px; height: 38px; padding: 0 7px 0 4px; border-radius: var(--radius);
@@ -140,8 +141,8 @@ h1 { display: flex; align-items: center; gap: 12px; margin-right: auto; font-siz
 body:has(:is([value=hand], [value=center]):checked) :is([data-key=size], [data-key=hardness], .paint-only),
 body:not(:has([value=hand]:checked)) .tools [data-key=spring],
 body:not(:has([value=center]:checked)) .tools [data-key=focus],
-body:not(:has([value=pull]:checked)) #sliders [data-key=spring],
-body:has([value=pull]:checked) #sliders > :not([data-key=spring], [data-key=focus], [data-key=floppy], [data-key=squash], [data-key=soften]) { display: none; }
+.panel:not(.rigged) .rig,
+.panel:not(.designing) .design { display: none; }
 .group { display: flex; gap: 2px; }
 .tools > .seg { min-width: max-content; }
 .seg { display: flex; padding: 3px; border-radius: var(--radius); background: var(--wash); }
@@ -172,12 +173,13 @@ button:disabled { color: #b3a49b; cursor: default; }
 .head { display: flex; align-items: center; justify-content: space-between; min-height: 34px; }
 .head .text { height: 34px; margin-right: -10px; color: var(--blue); }
 
-.presets { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; margin: 10px -6px 0; }
+.presets { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 2px; margin: 10px -6px 0; }
 .presets label { position: relative; }
-.presets span { display: block; padding: 8px 4px 7px; border-radius: var(--radius); text-align: center; transition: background .15s; }
+.presets span { display: block; padding: 8px 0 7px; white-space: nowrap; border-radius: var(--radius); text-align: center; transition: background .15s; }
 .presets svg { display: block; width: calc(100% - 12px); height: 26px; margin: 0 auto 4px; overflow: visible; color: var(--ink-soft); }
 .presets path, #trace path { vector-effect: non-scaling-stroke; }
 .presets b { font-size: 14px; }
+:lang(en) .presets b { font-size: 13px; }
 .presets :checked + span { background: var(--yolk); }
 .presets :checked + span svg { color: var(--ink); }
 @media (hover: hover) { .presets label:hover :not(:checked) + span { background: var(--wash); } }
@@ -186,7 +188,38 @@ button:disabled { color: #b3a49b; cursor: default; }
 .trace .icon { margin-left: -8px; }
 #trace { width: 100%; height: 40px; overflow: visible; }
 #trace line { stroke: var(--blue); vector-effect: non-scaling-stroke; }
+#trace .body { stroke: #b9a99f; }
 #loopInfo { grid-column: 2; font-size: 13px; color: var(--ink-soft); }
+
+/* pendulum rig */
+.adjust h3 { margin: 14px 0 2px; font-size: 14px; color: var(--ink-soft); }
+.pendulum { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 0 14px; align-items: end; margin-bottom: 6px; }
+.pendulum h3 { grid-column: 1 / -1; margin-bottom: 6px; }
+.pendulum p { align-self: start; margin-top: 8px; font-size: 13px; color: var(--ink-soft); }
+.pendulum .icon { min-width: 30px; }
+#swing { grid-row: 2 / 4; width: 110px; height: 110px; border-radius: var(--radius); background: var(--wash); }
+#swing circle { fill: var(--paper); }
+#swing .on { fill: var(--yolk); }
+#swing .hook { stroke: var(--blue); }
+
+/* designer for a wobble of one's own */
+.design { margin: 6px 0 8px; }
+.design .seg { margin: 0; }
+.curve { position: relative; height: 132px; margin: 8px 0; border-radius: var(--radius); background: var(--wash); }
+.curve i { position: absolute; left: 8px; font-style: normal; font-size: 12px; color: var(--ink-soft); pointer-events: none; }
+#curveTop { top: 3px; }
+#curveBottom { bottom: 3px; }
+#curve { position: absolute; inset: 0 12px; touch-action: none; cursor: copy; user-select: none; -webkit-user-select: none; }
+#curve svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+#curve path, #curve line { vector-effect: non-scaling-stroke; }
+#curve .zero { stroke: var(--line); stroke-width: 1; }
+#curve line { stroke: var(--blue); }
+#curve button { position: absolute; width: 14px; height: 14px; margin: -7px; padding: 0; border: 2px solid var(--ink); border-radius: 50%; background: var(--paper); cursor: grab; }
+#curve button.on { background: var(--yolk); }
+@media (pointer: coarse) { #curve button { width: 20px; height: 20px; margin: -10px; } }
+.shapes { display: flex; gap: 2px; margin: 0 -10px; }
+.shapes .icon { margin-left: auto; }
+.design p { font-size: 13px; color: var(--ink-soft); }
 
 .slider { position: relative; display: grid; grid-template-columns: 74px minmax(0, 1fr) 46px; align-items: center; gap: 10px; min-height: var(--row); }
 .slider label { white-space: nowrap; }
