@@ -9,9 +9,10 @@ uniform sampler2DArray fields;     // see createField() in core.js, one slice pe
 uniform vec2 fieldSize, grid;
 uniform int layers;
 uniform vec2 wave[${MAX_LAYERS * WAVE}];
-uniform vec3 shape[${MAX_LAYERS}];       // swell, roll, stretch
+uniform vec4 shape[${MAX_LAYERS}];       // swell, roll, stretch, cross-axis coupling
 uniform vec2 press[${MAX_LAYERS}];
-uniform vec3 pullSpot[${MAX_PULLS}];     // where it was grabbed, sigma
+uniform int pullCount;
+uniform vec4 pullSpot[${MAX_PULLS}];     // where it was grabbed, sigma, layer
 uniform vec2 pullSkin[${MAX_PULLS}];
 out vec2 uv;
 
@@ -33,18 +34,21 @@ void main() {
     // A soft weight held along its top, see rigPose() in core.js. Mirrored in test/core.test.js
     vec2 e = q / max(1.0, length(q));
     float ahead = dot(e, m);
+    float crossAxis = shape[i].w;
     d += f.x * (m
-      - 0.6 * (m * dot(e, e) - e * ahead)            // what is in the way moves back along the sides
-      + 0.3 * m * ahead                              // and piles up against the side it runs to
-      + vec2(e.y, -e.x) * shape[i].y * 0.35          // the bottom swings out furthest
-      + vec2(-e.x * (1.0 - 0.6 * e.y), e.y) * shape[i].z // hanging it is long, slim on top and full below; thrown up, wide and full on top
+      - 0.6 * (m * e.yx * e.yx - crossAxis * m.yx * e.x * e.y)
+      + 0.3 * m * ahead
+      + vec2(e.y, -crossAxis * e.x) * shape[i].y * 0.35
+      + vec2(-crossAxis * e.x * (1.0 - 0.6 * e.y), e.y) * shape[i].z
       + e * shape[i].x
       - mat2(press[i].x, press[i].y, press[i].y, -press[i].x) * e); // flat where another layer pushes, wider across
-  }
-  vec2 at = rest * fieldSize;
-  for (int i = 0; i < ${MAX_PULLS}; i++) {
-    vec2 r = at - pullSpot[i].xy;
-    d += pullSkin[i] * exp(-dot(r, r) / (2.0 * pullSpot[i].z * pullSpot[i].z));
+    // Keep the grab on its own layer and let it go gently at the painted rim.
+    for (int j = 0; j < pullCount; j++) {
+      vec4 spot = pullSpot[j];
+      if (int(spot.w) != i) continue;
+      vec2 r = (rest * fieldSize - spot.xy) / spot.z;
+      d += pullSkin[j] * exp(-0.5 * dot(r, r)) * min(1.0, 0.6 * f.x / spot.z);
+    }
   }
   vec2 p = uv + d / fieldSize;
   gl_Position = vec4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
@@ -61,30 +65,49 @@ uniform sampler2DArray fields;
 uniform int layers, current;
 uniform vec4 tone[${MAX_LAYERS}];        // colour, and 1 / radius or 0 when hidden
 uniform float overlay, time, dpr;
+uniform vec2 viewport;
 
 void main() {
-  color = texture(image, uv);
+  // Test the destination, not the mesh's moving UV. A triangle can span a small erased hole.
+  vec2 rest = vec2(gl_FragCoord.x, viewport.y - gl_FragCoord.y) / viewport;
+  ivec2 at = ivec2(rest * vec2(textureSize(fields, 0).xy));
+  bool painted = false;
+  for (int i = 0; i < layers; i++) {
+    if ((current < 0 || tone[i].w > 0.0) && texelFetch(fields, ivec3(at, i), 0).w > 0.0) {
+      painted = true;
+      break;
+    }
+  }
+  // Keep mip selection independent of neighbouring deformed triangles outside the mask.
+  vec2 dx = dFdx(uv), dy = dFdy(uv);
+  color = painted ? textureGrad(image, uv, dx, dy)
+                  : textureGrad(image, rest, vec2(1.0 / viewport.x, 0.0), vec2(0.0, -1.0 / viewport.y));
   if (overlay <= 0.0) return;
 
-  // What stays still goes dark and grey; the more an area moves, the more of its own colour it keeps
+  // Painted weight, before focus and edge softening. Match the brush scale in style.css.
   float lit = 0.0;
   vec3 veil = color.rgb;
   for (int i = 0; i < layers; i++) {
-    vec4 f = texture(fields, vec3(uv, i));
-    float on = smoothstep(0.01, 0.06, f.w) * step(1e-6, tone[i].w);
-    lit = max(lit, on * (0.5 + 0.5 * smoothstep(0.0, 0.7, f.x * tone[i].w)));
-    veil = mix(veil, tone[i].rgb, on * (i == current ? 0.12 : 0.4));
+    if (tone[i].w == 0.0) continue;
+    float weight = texelFetch(fields, ivec3(at, i), 0).w;
+    if (weight == 0.0) continue;
+    lit = max(lit, i == current ? 1.0 : 0.6);
+    if (i == current) {
+      vec3 ramp = mix(vec3(0.04, 0.42, 1.0), vec3(0.1, 0.9, 0.7), min(1.0, weight * 2.0));
+      ramp = mix(ramp, vec3(1.0, 0.65, 0.0), max(0.0, weight * 2.0 - 1.0));
+      veil = mix(color.rgb, ramp, 0.58);
+    } else if (lit < 1.0) veil = mix(veil, tone[i].rgb, 0.4);
   }
   vec3 grey = vec3(dot(color.rgb, vec3(0.3, 0.59, 0.11)));
   vec4 dark = vec4(mix(grey, color.rgb, 0.12) * 0.4, max(color.a, 0.55));
   color = mix(color, mix(dark, vec4(veil, max(color.a, 0.55)), lit), overlay);
 
-  vec2 border = min(uv, 1.0 - uv) / fwidth(uv);
+  vec2 border = min(rest, 1.0 - rest) * viewport;
   for (int i = 0; i < layers; i++) {
-    vec4 f = texture(fields, vec3(uv, i));
+    vec4 f = texture(fields, vec3(rest, i));
     float shown = overlay * step(1e-6, tone[i].w);
-    float rim = max(1.0 - smoothstep(1.0, 2.0, abs(f.w - 0.06) / max(fwidth(f.w), 1e-4) / dpr),
-                    step(0.06, f.w) * (1.0 - step(2.5 * dpr, min(border.x, border.y))));
+    float rim = max(1.0 - smoothstep(0.6, 1.4, abs(f.w - 0.02) / max(fwidth(f.w), 1e-4) / dpr),
+                    step(0.02, f.w) * (1.0 - step(2.5 * dpr, min(border.x, border.y))));
     vec3 line = tone[i].rgb;
     if (i == current) {
       // Thin steps at a third and two thirds of the motion, running dashes around the outside
@@ -175,26 +198,29 @@ export class Renderer {
     const gl = this.gl;
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     gl.uniform1i(this.loc('layers'), poses.length);
-    const wave = new Float32Array(MAX_LAYERS * WAVE * 2), shape = new Float32Array(MAX_LAYERS * 3), press = new Float32Array(MAX_LAYERS * 2);
+    const wave = new Float32Array(MAX_LAYERS * WAVE * 2), shape = new Float32Array(MAX_LAYERS * 4), press = new Float32Array(MAX_LAYERS * 2);
     poses.forEach((p, i) => {
       wave.set(p.wave, i * WAVE * 2);
-      shape.set([p.swell, p.roll, p.stretch], i * 3);
+      shape.set([p.swell, p.roll, p.stretch, p.coupling], i * 4);
       press.set(p.press, i * 2);
     });
     gl.uniform2fv(this.loc('wave'), wave);
-    gl.uniform3fv(this.loc('shape'), shape);
+    gl.uniform4fv(this.loc('shape'), shape);
     gl.uniform2fv(this.loc('press'), press);
-    const spot = new Float32Array(MAX_PULLS * 3).fill(1), skin = new Float32Array(MAX_PULLS * 2);
-    poses.flatMap((p) => p.pulls).slice(0, MAX_PULLS).forEach((p, i) => {
-      spot.set([p.x, p.y, p.sigma], i * 3);
-      skin.set([p.lx, p.ly], i * 2);
-    });
-    gl.uniform3fv(this.loc('pullSpot'), spot);
-    gl.uniform2fv(this.loc('pullSkin'), skin);
+    let count = 0;
+    for (let i = 0; i < poses.length && count < MAX_PULLS; i++) {
+      for (const p of poses[i].pulls) {
+        gl.uniform4f(this.loc(`pullSpot[${count}]`), p.x, p.y, p.sigma, i);
+        gl.uniform2f(this.loc(`pullSkin[${count}]`), p.lx, p.ly);
+        if (++count === MAX_PULLS) break;
+      }
+    }
+    gl.uniform1i(this.loc('pullCount'), count);
+    gl.uniform2f(this.loc('viewport'), this.canvas.width, this.canvas.height);
     gl.uniform1f(this.loc('overlay'), marks?.amount ?? 0);
+    gl.uniform1i(this.loc('current'), marks?.current ?? -1);
+    if (marks) gl.uniform4fv(this.loc('tone'), marks.tones.flat());
     if (marks?.amount) {
-      gl.uniform4fv(this.loc('tone'), marks.tones.flat());
-      gl.uniform1i(this.loc('current'), marks.current);
       gl.uniform1f(this.loc('time'), marks.time);
       gl.uniform1f(this.loc('dpr'), globalThis.devicePixelRatio || 1);
     }

@@ -40,7 +40,7 @@ export function createToy() {
 
     /** spot: from paintAt(). Loosely painted spots give less. */
     grab({ x: px, y: py, radius, weight, share }) {
-      const sigma = Math.max(8, radius * 0.5);
+      const sigma = Math.max(1, radius * 0.5);
       const pull = {
         x: px, y: py, radius, sigma, share, cap: 1.15 * sigma * (0.25 + 0.75 * weight),
         held: true, tx: 0, ty: 0, lx: 0, ly: 0, skin: [axis(), axis()],
@@ -158,13 +158,4 @@ export function bakePull(pull, params, seconds, samples) {
     }
   }
   return out;
-}
-
-/** Texel bounds of everything a baked pull moves: its skin reaches past the painted area. */
-export function pullBounds([p], field) {
-  const [x0, y0, x1, y1] = field.bounds, r = 4 * p.sigma;
-  return [
-    Math.max(0, Math.min(x0, p.x - r)), Math.max(0, Math.min(y0, p.y - r)),
-    Math.min(field.w, Math.max(x1, p.x + r)), Math.min(field.h, Math.max(y1, p.y + r)),
-  ];
 }

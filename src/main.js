@@ -1,13 +1,13 @@
 import '@fontsource/huninn/index.css';
 import {
   LINK_RANGES, MASK_SIZE, MAX_KEYS, MAX_LAYERS, MAX_LINKS, MAX_SECONDS, PRESETS, RANGES, SHAPES, WAVE, addPoses, axis, bakeLoop, bakeRig, coreRatio, createField, fitSize,
-  loopInfo, poseAt, poseRig, rigAt, settleAxis, stamp, trailing,
+  loopInfo, poseAt, poseRig, poseSwing, rigAt, rigGain, settleAxis, stamp, swingAmount, swingPhase, trailing,
 } from './core.js';
-import { bakePull, createToy, paintAt, pullBounds, samplePull } from './toy.js';
+import { bakePull, createToy, paintAt, samplePull } from './toy.js';
 import { bakeKnocks, findPairs, knockAt, knockPose, knocksRest, moveOf, restKnocks, stepKnocks } from './contact.js';
 import { createCurveEditor } from './curve.js';
 import { Renderer } from './renderer.js';
-import { exportLoop } from './export.js';
+import { exportClip } from './export.js';
 import { applyLanguage, t, toggleLanguage } from './i18n.js';
 import { imageUrl, nameFromUrl, proxied } from './source.js';
 
@@ -21,7 +21,7 @@ const TONES = ['#0a45db', '#e0246e', '#0b9450', '#7c3aed', '#e85d00', '#0092b8',
   '#4d7c0f', '#c026d3', '#0f766e', '#1e3a8a', '#9a3412', '#6b7280', '#db7093', '#5b8def'];
 const brush = { size: 30, hardness: 100 };
 let playing = !reduceMotion.matches;
-let clock = 0; // position in the loop, 0..1
+let clock = 0; // 0..1 through the clip, including any rest at the end
 
 let image, alpha = false, fileName = 'pudding';
 let maskSize = [1, 1];
@@ -36,16 +36,24 @@ const presetParams = (name, { spring, soften, bump, delay }, from = PRESETS[name
 /** Neighbours out of step look alive, and only then do they meet. */
 const DELAYS = [0, 10, 5, 15];
 
+const amplitudes = { x: 'inX', y: 'inY', tilt: 'tilt', puff: 'swell' };
+const isFlat = (keys) => keys.every(([, value]) => value === 0);
+
 /** The last wobble of their own, for other layers and the next visit. */
 let design = PRESETS.custom;
 try {
   const saved = JSON.parse(localStorage.getItem('design'));
+  if (saved && saved.hold === undefined) saved.hold = 0;
   const within = (v, [lo, hi]) => Number.isFinite(v) && v >= lo && v <= hi, some = (list, max) => Array.isArray(list) && list.length > 0 && list.length <= max;
   const sound = saved && Object.entries(PRESETS.custom).every(([k, v]) => typeof v !== 'number' || within(saved[k], RANGES[k]))
     && some(saved.links, MAX_LINKS) && saved.links.every((l) => Object.entries(LINK_RANGES).every(([k, range]) => within(l?.[k], range)))
     && Object.keys(PRESETS.custom.curves).every((c) => some(saved.curves?.[c], MAX_KEYS)
       && saved.curves[c].every((k, i, all) => within(k?.[0], [0, 1]) && within(k[1], [-1, 1]) && (!i || k[0] > all[i - 1][0])));
-  if (sound) design = saved;
+  if (sound) {
+    design = saved;
+    // Older designs kept nonzero amounts even when the corresponding curve was off.
+    for (const [axis, key] of Object.entries(amplitudes)) if (isFlat(design.curves[axis])) design[key] = 0;
+  }
 } catch { /* private mode, or not ours: start from the default */ }
 function keepDesign() {
   design = structuredClone(Object.fromEntries(Object.keys(PRESETS.custom).map((k) => [k, layer.params[k]])));
@@ -59,8 +67,8 @@ function makeLayer() {
     mask: new Uint8Array(w * h),
     pivot: null, // [x, y] in mask texels: where the first stroke began, or wherever it was moved since
     field: createField(w, h),
-    preset: 'run',
-    params: presetParams('run', { spring: 70, soften: 40, bump: 70, delay: DELAYS[layers.length % DELAYS.length] }),
+    preset: 'swingX',
+    params: presetParams('swingX', { spring: 70, soften: 40, bump: 70, delay: DELAYS[layers.length % DELAYS.length] }),
     take: null, // the last pull made by hand: { x, y, path }, replayed by the "pull" wobble
     toy: createToy(),
     loop: null, motion: null,
@@ -93,29 +101,38 @@ let linkAt = 0; // which pendulum of the rig the sliders belong to
 /** A key may have two sliders, in the toolbar and in the panel; they move together. */
 function makeSlider(host, key, [min, max, step], onInput) {
   const twin = sliders[key], id = twin ? `${key}-2` : key;
+  const scale = key === 'mobility' ? 100 : 1;
+  const unit = { size: 'px', speed: 'Hz', swings: '×', hold: 's', angle: '°', length: '', reaction: '×', settle: '×' }[key] ?? '%';
   host.classList.add('slider');
   host.dataset.key = key;
   host.innerHTML = `<label for="r-${id}" data-i18n="${key}"></label>
-    <input type="range" id="r-${id}" min="${min}" max="${max}" step="${step}">
-    <input type="number" id="n-${id}" min="${min}" max="${max}" step="${step}" inputmode="decimal">`;
+    <input type="range" id="r-${id}" min="${min * scale}" max="${max * scale}" step="${step * scale}">
+    <input type="number" id="n-${id}" min="${min * scale}" max="${max * scale}" step="${step * scale}" inputmode="decimal">
+    <span class="unit">${unit}</span>`;
   const [range, number] = host.querySelectorAll('input');
   const show = (typing) => {
     const v = bag(key)?.[key];
     if (v === undefined) return; // not a setting of this wobble, so its slider is hidden
-    range.value = v;
-    if (!typing) number.value = v;
-    range.style.setProperty('--v', (v - min) / (max - min));
+    range.value = (v * scale).toFixed(2);
+    if (!typing) number.value = range.value;
+    range.setAttribute('aria-valuetext', `${range.value} ${unit}`);
+    range.style.setProperty('--v', (+range.value - +range.min) / (+range.max - +range.min || 1));
   };
   const set = (raw, typing) => {
     const v = parseFloat(raw);
     if (Number.isNaN(v)) return;
-    bag(key)[key] = Math.min(max, Math.max(min, v));
+    range.value = v; // native range clamps and snaps typed values to the same steps
+    bag(key)[key] = +range.value / scale;
     for (const s of sliders[key].all) s(typing && s === show);
     onInput(key);
   };
   range.addEventListener('input', () => set(range.value));
   number.addEventListener('input', () => set(number.value, true));
   number.addEventListener('change', () => show());
+  number.addEventListener('blur', () => show());
+  if (!(key in brush)) host.addEventListener('change', () => {
+    if (layer.params.swingAxis && playing) restart();
+  });
   const all = [...(twin?.all ?? []), show];
   sliders[key] = { all, show: () => all.forEach((s) => s()), range, number };
   show();
@@ -127,14 +144,22 @@ for (const host of document.querySelectorAll('.slider[data-key]')) {
 }
 makeSlider($('sliders').appendChild(document.createElement('div')), 'spring', [0, 100, 1], onParam);
 for (const [key, range] of Object.entries({ ...RANGES, ...LINK_RANGES })) {
-  const host = $(key in LINK_RANGES ? 'linkSliders' : ['speed', 'inX', 'inY', 'tilt'].includes(key) ? 'inputs' : 'sliders');
+  const host = $(key in LINK_RANGES ? 'linkSliders' : key === 'speed' ? 'tempo' : ['inX', 'inY', 'tilt'].includes(key) ? 'inputs' : 'sliders');
   makeSlider(host.appendChild(document.createElement('div')), key, range, onParam);
 }
 sliders.angle.range.previousElementSibling.insertAdjacentHTML('afterend', '<svg class="compass" aria-hidden="true"><use href="#i-arrow"/></svg>');
 
 function onParam(key) {
   if (key === 'soften' || key === 'focus') layer.dirty = true;
-  refreshMotion();
+  const p = layer.params;
+  if (p.curves && p[key] > 0) {
+    const axis = Object.keys(amplitudes).find((c) => amplitudes[c] === key);
+    if (axis && isFlat(p.curves[axis])) {
+      p.curves[axis] = structuredClone(SHAPES.smooth);
+      if (axis === channel) showCurve();
+    }
+  }
+  refreshMotion(key);
 }
 
 /* ---------- presets and motion trace ---------- */
@@ -146,18 +171,26 @@ function tracePath(at) {
   return d;
 }
 function traceLoop(params, loop) {
+  if (params.swingAxis) return tracePath((i) => swingAmount(params, i / 200, 0, loop.swings) / Math.max(0.35, 0.007 * params.power));
   const amp = Math.min(1, 0.35 + params.power / 100), motion = bakeLoop(loop, 200);
   return tracePath((i) => motion[i * 2] * amp);
 }
 /** How far the centre and the body are out, in the direction the centre moves most. */
-function traceRig(params, loop) {
-  const table = bakeRig(params, loop, 200), { length } = params.links;
-  const centre = Array.from({ length: 200 }, (_, i) => poseRig(params, table, i / 200).wave);
-  const reach = (c) => Math.max(...centre.map((wave) => Math.abs(wave[c])));
-  const c = +(reach(1) > reach(0)), sign = c ? -1 : 1; // up is up
+function traceRig(params, table, loop) {
+  const { length } = params.links;
+  const centre = Array.from({ length: 200 }, (_, i) => {
+    const gain = loop ? rigGain(loop, i / 200 * loop.activeFrames) : 1;
+    const { wave, swell } = poseRig(params, table, i / 200, gain);
+    return [wave[0], -wave[1], swell];
+  });
+  const reach = (c) => Math.max(...centre.map((v) => Math.abs(v[c])));
+  const peaks = [0, 1, 2].map(reach), c = peaks.indexOf(Math.max(...peaks));
   return {
-    centre: tracePath((i) => (sign * centre[i][c]) / 0.5),
-    body: tracePath((i) => (sign * rigAt(table, length, i / 200)[c]) / 0.65),
+    centre: tracePath((i) => centre[i][c] / 0.5),
+    body: tracePath((i) => {
+      const [x, y, , puff] = rigAt(table, length, i / 200);
+      return c === 2 ? puff : (c ? -y : x) / 0.65;
+    }),
   };
 }
 /** How far the grabbed spot is out, measured along its furthest point. */
@@ -166,41 +199,46 @@ function tracePull(pull, params, seconds) {
   const baked = bakePull(pull, params, seconds, 200);
   const far = baked.reduce((a, b) => (Math.hypot(b.lx, b.ly) > Math.hypot(a.lx, a.ly) ? b : a));
   const len2 = far.lx ** 2 + far.ly ** 2 || 1;
-  return tracePath((i) => (baked[i].lx * far.lx + baked[i].ly * far.ly) / len2);
+  return tracePath((i) => (baked[i].lx * far.lx + baked[i].ly * far.ly) / len2 * params.power / 100);
 }
 
 for (const [name, params] of Object.entries(PRESETS)) {
   const d = name === 'pull'
-    ? tracePull({ x: 0, y: 0, radius: 60, weight: 1, share: 1, path: [[0, 0, 0], [0.35, 30, 0]] }, layer.params, 3)
-    : params.links ? traceRig(params, loopInfo(params, 3, 15)).centre : traceLoop(params, loopInfo(params, 3, 15));
+    ? tracePull({ x: 0, y: 0, radius: 60, weight: 1, share: 1, path: [[0, 0, 0], [0.35, 30, 0]] }, { ...params, spring: layer.params.spring }, 3)
+    : params.links ? traceRig(params, bakeRig(params, loopInfo(params, 3, 15))).centre : traceLoop(params, loopInfo(params, 3, 15));
   $('presets').insertAdjacentHTML('beforeend', `<label><input type="radio" name="preset" value="${name}" class="vh">
     <span><svg viewBox="0 0 200 40" preserveAspectRatio="none" aria-hidden="true"><path d="${d}"/></svg><b data-i18n="${name}"></b></span></label>`);
 }
 $('presets').querySelector('input').checked = true;
 
 function usePreset(name, reset = false) {
+  const { hold, swings, swingAxis: previousSwing } = layer.params;
   layer.preset = name;
   layer.params = presetParams(name, layer.params, name === 'custom' && !reset ? design : undefined);
+  if (!reset && previousSwing && layer.params.swingAxis) Object.assign(layer.params, { hold, swings });
   editor.deselect();
   layer.dirty = true; // focus shapes the field
   showParams();
+  restart();
   if (name === 'pull') {
-    clock = 0;
     takeKnown = true;
     setTool('hand'); // a pull of their own replaces the sample
     setHint(layer.take ? null : 'hintPull');
   } else if (hint === 'hintPull') setHint(null);
   refreshMotion();
 }
-const FOR_PULL = ['spring', 'floppy', 'squash', 'focus'];
+const FOR_PULL = ['power', 'spring', 'floppy', 'squash', 'focus'];
 function showParams() {
   const used = layer.preset === 'pull' ? FOR_PULL : Object.keys(PRESETS[layer.preset]);
-  for (const el of document.querySelectorAll('#inputs > *, #sliders > *')) {
+  const swell = sliders.swell.range.parentElement;
+  if (layer.params.curves) $('inputs').append(swell);
+  else sliders.squash.range.parentElement.after(swell);
+  for (const el of document.querySelectorAll('#tempo > *, #inputs > *, #sliders > *')) {
     const { key } = el.dataset;
     el.hidden = ['bump', 'delay'].includes(key) ? layers.length < 2 : key !== 'soften' && !used.includes(key);
   }
   document.querySelector(`[name=preset][value=${layer.preset}]`).checked = true;
-  document.querySelector('.panel').classList.toggle('rigged', Boolean(layer.params.links));
+  sliders.delay.range.parentElement.title = layer.params.swingAxis ? t('swingDelay') : t('tips').delay;
   document.querySelector('.panel').classList.toggle('designing', Boolean(layer.params.curves));
   showCurve();
   showLinks();
@@ -240,31 +278,52 @@ $('linkDrop').addEventListener('click', () => changeLinks((links) => links.splic
 let channel = 'x'; // which way the curve being edited moves the body
 const editor = createCurveEditor($('curve'), {
   get: () => layer.params.curves[channel],
-  set(keys) { layer.params.curves[channel] = keys; editor.show(); refreshMotion(); },
+  set: setCurve,
   label: (at, v) => t('keyAt', Math.round(at * 100), Math.round(v * 100)),
-  selected: (can) => { $('keyDrop').disabled = !can; },
+  selected(point, canRemove) {
+    $('keyDrop').disabled = !canRemove;
+    for (const [i, input] of pointInputs.entries()) {
+      input.disabled = !point;
+      input.value = point ? Math.round(point[i] * 100) : '';
+    }
+  },
 });
-for (const [name, label] of Object.entries({ x: 'inX', y: 'inY', tilt: 'tilt', puff: 'puff' })) {
+const pointInputs = [$('pointTime'), $('pointValue')];
+for (const input of pointInputs) input.addEventListener('change', () => {
+  if (input.value === '') return editor.show();
+  editor.moveSelected(+pointInputs[0].value / 100, +pointInputs[1].value / 100);
+});
+function setCurve(keys) {
+  const p = layer.params, key = amplitudes[channel];
+  p.curves[channel] = keys;
+  p[key] = isFlat(keys) ? 0 : p[key] || 50;
+  sliders[key].show();
+  showCurve();
+  refreshMotion();
+}
+for (const [name, label] of Object.entries(amplitudes)) {
   $('channels').insertAdjacentHTML('beforeend', `<label><input type="radio" name="channel" value="${name}" class="vh"${name === channel ? ' checked' : ''}><span data-i18n="${label}"></span></label>`);
 }
 $('channels').addEventListener('change', (e) => { channel = e.target.value; editor.deselect(); showCurve(); });
 for (const name of Object.keys(SHAPES)) {
   const button = Object.assign(document.createElement('button'), { type: 'button', className: 'text' });
   button.dataset.i18n = button.dataset.shape = name;
-  button.addEventListener('click', () => { layer.params.curves[channel] = structuredClone(SHAPES[name]); editor.deselect(); showCurve(); refreshMotion(); });
-  $('keyDrop').before(button);
+  button.addEventListener('click', () => { editor.deselect(); setCurve(structuredClone(SHAPES[name])); });
+  $('shapes').append(button);
 }
 $('keyDrop').addEventListener('click', () => editor.remove());
 function showCurve() {
   if (!layer.params.curves) return;
-  [$('curveTop').textContent, $('curveBottom').textContent] = t('ends')[channel];
+  const [positive, negative] = t('ends')[channel];
+  $('curveTop').textContent = `${positive} +100%`;
+  $('curveBottom').textContent = `${negative} −100%`;
   editor.show();
 }
 
 /** The rig as it swings right now: the hook is the body, every ball a pendulum under the one before it. */
 function drawSwing(at, gain) {
   const { links } = layer.params;
-  if (!links) return;
+  if (!links || !$('advanced').open) return;
   const now = rigAt(layer.motion, links.length, phaseOf(layer, at)), total = links.reduce((s, l) => s + Math.sqrt(l.length), 0);
   const hook = [55 + now[0] * 24 * gain, 26 + now[1] * 24 * gain];
   let y = hook[1];
@@ -278,7 +337,14 @@ function drawSwing(at, gain) {
     <path d="M${[hook, ...balls].map((p) => p.map(f).join(' ')).join('L')}"/>
     ${balls.map(([x, y], i) => `<circle cx="${f(x)}" cy="${f(y)}" r="${i === linkAt ? 6 : 4.5}"${i === linkAt ? ' class="on"' : ''}/>`).join('')}`;
 }
+for (const panel of [$('advanced'), $('curveDetails')]) panel.addEventListener('toggle', () => { needsDraw = true; });
 $('presets').addEventListener('change', (e) => usePreset(e.target.value));
+$('presets').addEventListener('click', (e) => {
+  if (e.target.value === layer.preset && layer.params.swingAxis) {
+    playing = true;
+    restart();
+  }
+});
 $('reset').addEventListener('click', () => { usePreset(layer.preset, true); $('presets').querySelector(':checked').focus(); });
 
 for (let s = 1; s <= MAX_SECONDS; s += 0.5) $('seconds').add(new Option('', s, s === 3, s === 3));
@@ -295,31 +361,46 @@ function currentPull(l) {
 const STILL = addPoses();
 /** Where in its own loop (0..1) a layer is at frame `at` of the clip. */
 function phaseOf(l, at) {
-  const u = at / l.loop.frames - l.params.delay / 100 / (replaying(l) ? 1 : l.loop.cycles);
+  if (l.params.swingAxis) return swingPhase(l.loop, at);
+  const u = Math.min(1, at / (l.loop.activeFrames ?? l.loop.frames)) - l.params.delay / 100 / (replaying(l) ? 1 : l.loop.cycles);
   return u - Math.floor(u);
 }
 /** What a layer does by itself at frame `at` of the clip. */
 function ownPose(l, at, gain = 1) {
   if (l.hidden || !l.field.bounds) return STILL;
-  if (l.params.links) return poseRig(l.params, l.motion, phaseOf(l, at), gain);
+  if (l.params.swingAxis) return poseSwing(l.params, phaseOf(l, at), gain, l.loop.swings);
+  if (l.params.links) {
+    gain *= rigGain(l.loop, at);
+    return gain ? poseRig(l.params, l.motion, phaseOf(l, at), gain) : STILL;
+  }
   if (!replaying(l)) return poseAt(l.params, l.motion, phaseOf(l, at), l.loop.cycles, gain);
   if (!l.motion.length) return STILL;
-  const pos = phaseOf(l, at) * l.loop.frames, i = Math.floor(pos + 1e-6) % l.loop.frames, f = Math.max(0, pos - i);
-  const p = l.motion[i], q = l.motion[(i + 1) % l.loop.frames], between = (a, b) => gain * (a + (b - a) * f);
+  const pos = phaseOf(l, at) * l.loop.frames, i = Math.floor(pos) % l.loop.frames, f = pos - Math.floor(pos);
+  const strength = gain * l.params.power / 100;
+  const p = l.motion[i], q = l.motion[(i + 1) % l.loop.frames], between = (a, b) => strength * (a + (b - a) * f);
   const wave = p.wave.map((v, k) => between(v, q.wave[k]));
   return addPoses({ wave, ...trailing(wave, l.params.squash), pulls: [{ ...p, lx: between(p.lx, q.lx), ly: between(p.ly, q.ly) }] });
 }
 /** The same with its neighbours knocking into it; the preview and the exporter both draw this. */
 function poseOf(l, at, gain = 1) {
   const own = ownPose(l, at, gain), k = contact.table ? contact.bodies.indexOf(l) : -1;
-  return k < 0 ? own : addPoses(own, knockAt(contact.table, contact.bodies.length, k, at / l.loop.frames, gain));
+  if (k < 0) return own;
+  if (l.params.links) gain *= rigGain(l.loop, at);
+  if (l.params.swingAxis) {
+    // A neighbouring layer must not pull a resting layer off its starting pose.
+    const u = swingPhase(l.loop, at), t = Math.min(1, u * 8, (1 - u) * 4);
+    gain *= t * t * (3 - 2 * t);
+  }
+  return addPoses(own, knockAt(contact.table, contact.bodies.length, k, at / l.loop.frames, gain));
 }
 
 /* Layers lying side by side collide. table: how, over one clip; live: how right now, while they are handled. */
 let contact = { stale: true, bodies: [], pairs: [], table: null, live: [] };
 function bakeContact() {
   const bodies = layers.filter((l) => !l.hidden && l.field.body), pairs = findPairs(bodies.map(({ field, params }) => ({ field, bump: params.bump })));
-  contact = { stale: false, bodies, pairs, table: null, live: restKnocks(bodies.length) };
+  // Skip identical frames during the hold only if no other layer is still moving.
+  const restFrame = bodies.reduce((last, l) => Math.max(last, l.loop.activeFrames ?? Infinity), layer.loop.activeFrames ?? Infinity);
+  contact = { stale: false, restFrame, bodies, pairs, table: null, live: restKnocks(bodies.length) };
   if (pairs.length) {
     const { frames, seconds: long } = layer.loop;
     contact.table = bakeKnocks(pairs, bodies.map((l) => (l.moves ??= Array.from({ length: frames * 4 }, (_, i) => moveOf(ownPose(l, i / 4), l.field.body.span)))), long);
@@ -327,13 +408,16 @@ function bakeContact() {
   needsDraw = true;
 }
 
-function bakeMotion(l) {
+function bakeMotion(l, key) {
   l.stale = false;
   l.moves = null;
   contact.stale = true;
   l.loop = loopInfo(l.params, seconds(), fps());
-  if (l.params.links) l.motion = bakeRig(l.params, l.loop);
-  else if (!replaying(l)) l.motion = bakeLoop(l.loop);
+  if (l.params.swingAxis) l.motion = null;
+  else if (l.params.links) {
+    const reshape = key === 'power' || key === 'squash';
+    if (!['focus', 'soften', 'bump', 'delay'].includes(key) && (!reshape || l.motion.vertical)) l.motion = bakeRig(l.params, l.loop);
+  } else if (!replaying(l)) l.motion = bakeLoop(l.loop);
   else {
     const pull = currentPull(l);
     l.motion = pull ? bakePull(pull, l.params, l.loop.seconds, l.loop.frames) : [];
@@ -341,18 +425,30 @@ function bakeMotion(l) {
   needsDraw = true;
 }
 /** The edited layer's motion, and everything in the panel that describes it. */
-function refreshMotion() {
-  bakeMotion(layer);
+function refreshMotion(key) {
+  bakeMotion(layer, key);
   if (layer.preset === 'custom') keepDesign();
   const { params, loop } = layer;
-  const lines = params.links ? traceRig(params, loop)
+  if (params.swingAxis) {
+    const slider = sliders.swings;
+    slider.number.max = slider.range.max = loop.maxSwings;
+    if (key !== 'swings') slider.show();
+  }
+  if (params.hold !== undefined) {
+    const slider = sliders.hold;
+    slider.number.max = slider.range.max = loop.seconds - 0.5;
+    if (key !== 'hold') slider.show();
+  }
+  const lines = params.links ? traceRig(params, layer.motion, loop)
     : { body: '', centre: replaying(layer) ? tracePull(currentPull(layer), params, loop.seconds) : traceLoop(params, loop) };
   const [body, centre] = $('trace').querySelectorAll('path');
   body.setAttribute('d', lines.body);
   centre.setAttribute('d', lines.centre);
-  $('loopInfo').textContent = replaying(layer) ? t('loopPull', seconds()) : t(params.links ? 'loopRig' : 'loop', loop.cycles, seconds());
+  const hold = +((loop.frames - (loop.activeFrames ?? loop.frames)) / fps()).toFixed(2);
+  $('loopInfo').textContent = params.swingAxis ? t('swingLoop', loop.seconds, hold, loop.swings)
+    : replaying(layer) ? t('loopPull', seconds()) : t(params.links ? 'loopRig' : 'loop', loop.cycles, seconds(), hold);
   $('reset').hidden = Object.entries(PRESETS[layer.preset]).every(([k, v]) => JSON.stringify(params[k]) === JSON.stringify(v));
-  if (!params.links) document.querySelector('.compass').style.rotate = `${-params.angle}deg`;
+  if (params.angle !== undefined) document.querySelector('.compass').style.rotate = `${-params.angle}deg`;
   refreshExport();
 }
 
@@ -378,9 +474,15 @@ function syncMotion() {
 }
 
 function refreshPlay() {
-  $('play').title = t(playing ? 'pause' : 'play');
+  const action = playing ? 'pause' : 'play';
+  $('play').title = t(action);
   $('play').setAttribute('aria-label', $('play').title);
-  $('play').querySelector('use').setAttribute('href', playing ? '#i-pause' : '#i-play');
+  $('play').querySelector('use').setAttribute('href', `#i-${action}`);
+}
+function restart() {
+  clock = 0;
+  needsDraw = true;
+  refreshPlay();
 }
 function togglePlay() { playing = !playing; refreshPlay(); }
 $('play').addEventListener('click', togglePlay);
@@ -427,7 +529,7 @@ function drawThumb(l) {
   for (let y = Math.ceil(oy); y < oy + h * k; y++) {
     for (let x = Math.ceil(ox); x < ox + w * k; x++) {
       const at = Math.min(h - 1, Math.floor((y + 0.5 - oy) / k)) * w + Math.min(w - 1, Math.floor((x + 0.5 - ox) / k));
-      if (l.mask[at] > 20) ctx.fillRect(x, y, 1, 1);
+      if (l.mask[at]) ctx.fillRect(x, y, 1, 1);
     }
   }
 }
@@ -435,6 +537,7 @@ function drawThumb(l) {
 function selectLayer(l) {
   if (stroke) return;
   layer = l;
+  editor.deselect();
   showParams();
   showLayers();
   placePivot();
@@ -507,6 +610,12 @@ async function loadImage(url, name) {
   const m = MASK_SIZE / Math.max(canvas.width, canvas.height);
   const w = Math.max(1, Math.round(canvas.width * m)), h = Math.max(1, Math.round(canvas.height * m));
   maskSize = [w, h];
+  const edge = Math.max(canvas.width, canvas.height);
+  for (const input of [sliders.size.range, sliders.size.number]) {
+    input.min = Math.ceil(2 / m);
+    input.max = Math.max(1, Math.round(0.615 * edge));
+  }
+  brush.size = Math.max(1, Math.round(edge * 0.12));
   layers = [];
   layers.push(layer = makeLayer());
   undo = [];
@@ -514,6 +623,7 @@ async function loadImage(url, name) {
   stroke = pull = gesture = null;
   renderer?.setImage(image);
   zoom = 1;
+  restart();
   layout();
   showParams();
   showLayers();
@@ -728,7 +838,7 @@ fit.addEventListener('wheel', (e) => {
 /* ---------- painting ---------- */
 
 const tool = () => document.querySelector('[name=tool]:checked').value;
-const brushRadius = () => 3 + brush.size * 1.2; // in mask texels, long edge = MASK_SIZE
+const brushRadius = () => brush.size * MASK_SIZE / (2 * Math.max(image.width, image.height));
 let stroke = null; // { id, type, start, x, y, redo, moves: whether it moves the centre instead of painting }
 let gesture = null; // two-finger pinch, or { pointer } dragging the picture
 let pull = null; // { id, layer, from, spot, path, last } while a painted area is held with the hand tool
@@ -826,10 +936,11 @@ fit.addEventListener('pointerdown', (e) => {
       releasePull(false);
       fit.classList.remove('holding');
       if (stroke) { // the first finger of a pinch is not a brush stroke
+        const pending = stroke.pending;
         redo = stroke.redo;
         stroke = null;
         ring.hidden = true;
-        restore(undo.pop());
+        if (!pending) restore(undo.pop());
         overlayHold = 0;
       }
       gesture = { from: pinchState(), last: pinchState(), zoom, panX, panY };
@@ -849,16 +960,23 @@ fit.addEventListener('pointerdown', (e) => {
     if (hint) setHint(null);
     return;
   }
-  const moves = tool() === 'center';
+  const grab = tool() === 'brush' && e.target === $('pivot');
+  const moves = grab || tool() === 'center';
   if (moves && isEmpty(layer)) return;
   if (layer.hidden) hideLayer(false);
   for (const l of layers) l.toy.clear(); // paint must land on a picture that holds still
-  const before = redo;
-  snapshot();
   const [x, y] = toMask(e);
-  stroke = { id: e.pointerId, type: e.pointerType, start: e.timeStamp, x, y, redo: before, moves };
-  if (moves || (tool() === 'brush' && isEmpty(layer))) movePivot(x, y); // the first stroke says where the middle is
-  if (!moves) paintTo(x, y);
+  stroke = { id: e.pointerId, type: e.pointerType, start: e.timeStamp, x, y, redo, moves, pending: grab };
+  if (grab) {
+    // Keep the grabbed point under the pointer even when the marker was grabbed off-centre.
+    stroke.x -= layer.pivot[0];
+    stroke.y -= layer.pivot[1];
+  } else {
+    snapshot();
+    if (moves || (tool() === 'brush' && isEmpty(layer))) movePivot(x, y);
+    if (moves) stroke.x = stroke.y = 0;
+    else paintTo(x, y);
+  }
   moveRing(e);
   if (hint) setHint(null);
   if ($('result').classList.contains('error')) setResult(null);
@@ -893,8 +1011,12 @@ fit.addEventListener('pointermove', (e) => {
   }
   moveRing(e);
   if (e.pointerId !== stroke?.id) return;
+  if (stroke.moves) {
+    if (stroke.pending) { snapshot(); stroke.pending = false; }
+    const [x, y] = toMask(e);
+    return movePivot(x - stroke.x, y - stroke.y);
+  }
   const events = e.getCoalescedEvents?.() ?? [];
-  if (stroke.moves) return movePivot(...toMask(e));
   for (const c of events.length ? events : [e]) paintTo(...toMask(c));
 });
 function movePivot(x, y) {
@@ -918,10 +1040,11 @@ function endPointer(e) {
   if (e.pointerId !== stroke?.id) return;
   stroke = null;
   if (isEmpty(layer)) layer.pivot = null;
+  else if (playing && layer.params.swingAxis) { gain = 1; restart(); }
   placePivot();
   drawThumb(layer);
   overlayHold = performance.now() + 900;
-  if (e.pointerType !== 'mouse') ring.hidden = true;
+  if (e.pointerType !== 'mouse' || e.target === $('pivot')) ring.hidden = true;
 }
 fit.addEventListener('pointerup', endPointer);
 fit.addEventListener('pointercancel', endPointer);
@@ -933,14 +1056,19 @@ function placeRing(x, y) {
   const d = (brushRadius() * 2 * base[0] * zoom) / maskSize[0];
   ring.style.width = ring.style.height = `${d}px`;
   ring.style.translate = `${x - d / 2}px ${y - d / 2}px`;
-  ring.style.setProperty('--core', `${coreRatio(brush.hardness / 100) * 100}%`);
-  ring.style.setProperty('--weight', tool() === 'eraser' ? 0 : brush.hardness / 100);
+  const weight = brush.hardness / 100;
+  ring.style.setProperty('--core', `${coreRatio(weight, brushRadius()) * 100}%`);
+  ring.style.setProperty('--weight', tool() === 'eraser' ? 0 : weight);
+  ring.style.setProperty('--paint', weight < 0.5
+    ? `color-mix(in srgb, #0a6bff, #1ae6b3 ${weight * 200}%)`
+    : `color-mix(in srgb, #1ae6b3, #ffa600 ${weight * 200 - 100}%)`);
   ring.hidden = false;
 }
 function moveRing(e) {
   if (!image || tool() === 'hand' || tool() === 'center' || (e.pointerType === 'touch' && !stroke)) return;
   clearTimeout(ringTimer);
   ring.classList.remove('sample');
+  if (stroke?.moves || (!stroke && e.target === $('pivot'))) { ring.hidden = true; return; }
   placeRing(...local(e));
 }
 /** While a brush slider moves there is no pointer on the picture, so show the brush in the middle. */
@@ -976,6 +1104,7 @@ function fillAll() {
   if (stroke) return;
   snapshot();
   layer.mask.fill(Math.round(brush.hardness * 2.55));
+  if (playing && layer.params.swingAxis) restart();
   layer.pivot ??= maskSize.map((v) => v / 2);
   setHint(null);
   maskChanged();
@@ -1003,8 +1132,8 @@ const HOTKEYS = {
   c: () => setTool('center'),
   h: () => setTool('hand'),
   n: addLayer,
-  '[': () => nudge('size', -5),
-  ']': () => nudge('size', 5),
+  '[': () => nudge('size', brush.size <= 15 ? -1 : -5),
+  ']': () => nudge('size', brush.size < 15 ? 1 : 5),
   '{': () => nudge('hardness', -10),
   '}': () => nudge('hardness', 10),
   p: togglePlay,
@@ -1092,16 +1221,15 @@ function tick(now) {
   }
   const busy = layers.some((l) => l.toy.active) || !knocksRest(contact.live);
   gain = stroke ? 0 : Math.min(1, Math.max(0, gain + (busy ? -sec / 0.12 : sec / 0.7)));
-  if (replaying(layer) && gain && gain < 1 && !busy) { gain = 1; clock = 0; } // a replay starts from its beginning
+  if (replaying(layer) && gain && gain < 1 && !busy) { gain = 1; clock = 0; }
 
-  // The picture holds still during a stroke so paint lands where the pointer is.
+  // Sample the same motion continuously for the display. Only the encoder steps by whole frames.
   if (playing && !stroke) clock = (clock + dt / 1000 / seconds()) % 1;
-  // Same frame steps as the exported file, so the preview is the result. Handling it runs at full rate.
   const handled = busy || gain < 1;
-  const { frames } = layer.loop; // the same for every layer
-  const frame = handled ? clock * frames : Math.floor(clock * frames);
+  const frame = Math.min(clock * layer.loop.frames, contact.restFrame ?? Infinity);
 
   const wanted = $('show').checked || stroke || now < overlayHold ? 1 : 0;
+  if (overlay !== wanted || needsDraw) $('weightScale').hidden = !wanted || layer.hidden;
   if (overlay !== wanted) {
     const step = dt / (wanted ? 80 : 260);
     overlay = wanted ? Math.min(1, overlay + step) : Math.max(0, overlay - step);
@@ -1117,16 +1245,16 @@ function tick(now) {
     for (let i = 0, n = Math.ceil(sec * 240); i < n; i++) stepKnocks(live, pairs, moves, sec / n);
     poses = layers.map((l, i) => { const k = live[bodies.indexOf(l)]; return k ? addPoses(poses[i], knockPose(k.x.a, k.y.a, k.press)) : poses[i]; });
   } else if (!busy || stroke) contact.live = restKnocks(contact.bodies.length);
-  drawSwing(frame, eased);
+  drawSwing(frame, layer.params.links ? eased * rigGain(layer.loop, frame) : eased);
   renderer.draw(poses, {
     amount: overlay, time: reduceMotion.matches ? 0 : now / 1400, current: layers.indexOf(layer),
     tones: layers.map((l) => [1, 3, 5].map((i) => parseInt(TONES[l.tone].slice(i, i + 2), 16) / 255).concat(l.hidden ? 0 : 1 / l.field.radius)),
   });
   const line = $('trace').lastElementChild;
-  const phase = phaseOf(layer, frame);
+  const phase = frame >= layer.loop.activeFrames ? 1 : phaseOf(layer, frame);
   line.setAttribute('x1', phase * 200);
   line.setAttribute('x2', phase * 200);
-  if (layer.params.curves) editor.cursor((phase * layer.loop.cycles) % 1);
+  if (layer.params.curves && $('curveDetails').open) editor.cursor((phase * layer.loop.cycles) % 1);
 }
 
 /* ---------- export ---------- */
@@ -1146,7 +1274,13 @@ function setResult(render, isError = false) {
 }
 const message = (key, isError) => setResult(() => { $('result').textContent = t(key); }, isError);
 
-$('export').addEventListener('change', () => { setResult(null); for (const l of layers) l.stale = true; refreshMotion(); });
+$('export').addEventListener('change', (e) => {
+  setResult(null);
+  if (e.target !== $('seconds') && e.target !== $('fps')) return;
+  if (playing && layer.params.swingAxis) restart();
+  for (const l of layers) l.stale = true;
+  refreshMotion();
+});
 $('export').addEventListener('submit', async (e) => {
   e.preventDefault();
   if (job) return job.abort();
@@ -1172,10 +1306,10 @@ $('export').addEventListener('submit', async (e) => {
   $('go').classList.add('busy');
   progress(0);
   const [width, height] = outputSize(), type = format(), name = `${fileName}-duai.${type}`;
-  const areas = shown.map((l) => (replaying(l) ? pullBounds(l.motion, l.field) : l.field.bounds));
+  const areas = shown.map((l) => l.field.bounds);
   const bounds = [Math.min, Math.min, Math.max, Math.max].map((pick, i) => pick(...areas.map((b) => b[i])));
   try {
-    const blob = await exportLoop({
+    const blob = await exportClip({
       format: type, width, height, frames, fps: fps(), posesOf: (i) => poses[i], bounds,
       image, fields: shown.map((l) => l.field), alpha, signal: job.signal, onProgress: progress,
     });
@@ -1207,12 +1341,13 @@ function refreshLanguage() {
   $('lang').textContent = t('other');
   $('lang').lang = t('otherLang');
   for (const host of document.querySelectorAll('.slider')) {
-    host.querySelector('[type=number]').setAttribute('aria-label', t('valueOf', t(host.dataset.key)));
+    host.querySelector('[type=number]').setAttribute('aria-label', `${t('valueOf', t(host.dataset.key))} ${host.querySelector('.unit').textContent}`);
   }
   sliders.hardness.range.parentElement.title = t('hardnessTip');
   for (const el of document.querySelectorAll('[data-key=spring]')) el.title = t('springTip');
   for (const el of document.querySelectorAll('.slider[data-key=focus]')) el.title = t('focusTip');
   for (const [key, tip] of Object.entries(t('tips'))) sliders[key].range.parentElement.title = tip;
+  $('pivot').title = t('dragCenter');
   $('show').parentElement.title = `${t('showArea')} (M)`;
   for (const o of $('seconds').options) o.textContent = t('sec', o.value);
   if (hint) setHint(hint, $('hint').classList.contains('error'));

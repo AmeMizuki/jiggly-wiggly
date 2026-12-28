@@ -68,7 +68,8 @@ export function bakeKnocks(pairs, moves, seconds) {
   for (let lap = 0; lap <= warmup + 1; lap++) {
     for (let s = 0; s < steps; s++) {
       const i = Math.floor(s / sub), f = (s % sub) / sub;
-      now.forEach((m, l) => { const p = moves[l][i], q = moves[l][(i + 1) % samples]; for (let c = 0; c < 4; c++) m[c] = p[c] + (q[c] - p[c]) * f; });
+      const next = (i + 1) % samples;
+      now.forEach((m, l) => { const p = moves[l][i], q = moves[l][next]; for (let c = 0; c < 4; c++) m[c] = p[c] + (q[c] - p[c]) * f; });
       stepKnocks(knocks, pairs, now, dt);
       if (lap < warmup || f) continue;
       // One round fades into the next: bounces need not repeat themselves

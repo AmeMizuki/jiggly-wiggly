@@ -9,12 +9,12 @@ const breathe = () => new Promise((resolve) => {
 });
 
 /**
- * Renders one seamless loop.
+ * Renders one repeating clip, including any rest frames.
  * job: { format, width, height, frames, fps, posesOf, bounds, image, fields, alpha, signal, onProgress }
  * posesOf(i) is what the preview draws for frame i; bounds are the texels that ever change.
  * ponytail: encodes on the main thread, yielding per frame; move to a worker if long exports feel sluggish.
  */
-export async function exportLoop(job) {
+export async function exportClip(job) {
   const { width, height, frames, posesOf, signal } = job;
   const gl = document.createElement('canvas');
   gl.width = width;
@@ -86,6 +86,7 @@ async function gif({ width, height, frames, fps, alpha }, eachFrame) {
     out.writeFrame(frame, width, height, {
       palette: i ? null : palette,
       delay: delays[i] * 10,
+      repeat: 0,
       transparent: true,
       transparentIndex: clear,
       dispose: alpha ? 2 : 1,

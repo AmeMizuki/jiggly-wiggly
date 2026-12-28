@@ -25,12 +25,13 @@ export function createCurveEditor(host, { get, set, label, selected }) {
       dot.classList.toggle('on', i === at);
       dot.setAttribute('aria-label', label(t, v));
     });
-    selected(at >= 0 && keys.length > 1);
+    selected(keys[at], at >= 0 && keys.length > 1);
   }
   /** Moves a point, held between its neighbours. */
   function move(i, t, v) {
     const keys = get().map((k) => [...k]);
-    const lo = i ? keys[i - 1][0] + APART : 0, hi = i < keys.length - 1 ? keys[i + 1][0] - APART : 1 - APART + Math.min(APART - 0.01, keys[0][0]);
+    const lo = i ? keys[i - 1][0] + APART : Math.max(0, keys.at(-1)[0] + APART - 1);
+    const hi = i < keys.length - 1 ? keys[i + 1][0] - APART : Math.min(0.99, 1 - APART + keys[0][0]);
     keys[i] = [round(clamp(t, lo, hi)), round(clamp(v, -1, 1))];
     set(keys);
   }
@@ -81,6 +82,7 @@ export function createCurveEditor(host, { get, set, label, selected }) {
   });
   return {
     show, remove,
+    moveSelected(t, v) { if (at >= 0) move(at, t, v); },
     deselect() { at = -1; },
     cursor(t) { for (const end of ['x1', 'x2']) cursor.setAttribute(end, t * 100); },
   };
