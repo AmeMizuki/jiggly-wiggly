@@ -13,8 +13,11 @@ uniform vec4 shape[${MAX_LAYERS}];       // swell, roll, stretch, cross-axis cou
 uniform vec2 press[${MAX_LAYERS}];
 uniform int pullCount;
 uniform vec4 pullSpot[${MAX_PULLS}];     // where it was grabbed, sigma, layer
-uniform vec2 pullSkin[${MAX_PULLS}];
+uniform vec4 pullSkin[${MAX_PULLS}];     // in-plane offset, contact height, displaced filling
 out vec2 uv;
+out vec3 surface;                       // camera-facing XYZ, in mask texels
+out vec2 slope;                         // height derivatives in material coordinates
+out float recess;                      // depth relative to the contact radius
 
 void main() {
   int row = int(grid.x) + 3;
@@ -24,6 +27,11 @@ void main() {
   uv = rest + 0.5 * (step(grid + 0.5, g) - step(g, vec2(-0.5)));
 
   vec2 d = vec2(0.0);
+  float focal = 1.4 * max(fieldSize.x, fieldSize.y);
+  vec2 centre = 0.5 * fieldSize;
+  float height = 0.0;
+  slope = vec2(0.0);
+  recess = 0.0;
   for (int i = 0; i < layers; i++) {
     vec4 f = textureLod(fields, vec3(rest, i), 0.0);
     if (f.x < 0.001) continue;
@@ -47,11 +55,32 @@ void main() {
       vec4 spot = pullSpot[j];
       if (int(spot.w) != i) continue;
       vec2 r = (rest * fieldSize - spot.xy) / spot.z;
-      d += pullSkin[j] * exp(-0.5 * dot(r, r)) * min(1.0, 0.6 * f.x / spot.z);
+      float rr = dot(r, r);
+      float free = min(1.0, 0.6 * f.x / spot.z);
+      vec4 skin = pullSkin[j];
+      if (skin.z == 0.0 && skin.w == 0.0) {
+        d += skin.xy * exp(-0.5 * rr) * free;
+        continue;
+      }
+      // An oblique push carries the floor of the dent forward. Displaced filling
+      // piles up ahead of the fingertip, leaving a longer slope behind it.
+      vec2 rim = r - 1.7 * skin.xy / spot.z;
+      vec2 z = skin.zw * exp(vec2(-0.5 * rr, -0.125 * dot(rim, rim))) * free;
+      float h = z.x + z.y;
+      vec2 gradient = -(r * z.x + 0.25 * rim * z.y) / spot.z;
+      d += skin.xy * exp(-0.32 * rr) * free;
+      height += h;
+      slope += gradient;
+      recess -= h / spot.z;
+      // Travel along the contact's viewing ray so the finger stays registered
+      // off axis. The sloping wall takes up some of the surface's slack.
+      d += h * ((centre - spot.xy) / focal + 0.22 * gradient);
     }
   }
-  vec2 p = uv + d / fieldSize;
-  gl_Position = vec4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
+  surface = vec3((uv * fieldSize - centre + d) * vec2(1.0, -1.0), height);
+  slope.y = -slope.y;
+  // Perspective projection is exactly the original image at Z = 0.
+  gl_Position = vec4(surface.xy / centre, -height / focal, 1.0 - height / focal);
 }`;
 
 const FRAG = `#version 300 es
@@ -59,6 +88,10 @@ precision highp float;
 precision highp int;
 precision highp sampler2DArray;
 in vec2 uv;
+in vec3 surface;
+in vec2 slope;
+in float recess;
+uniform vec2 fieldSize;
 out vec4 color;
 uniform sampler2D image;
 uniform sampler2DArray fields;
@@ -82,15 +115,35 @@ void main() {
   vec2 dx = dFdx(uv), dy = dFdy(uv);
   color = painted ? textureGrad(image, uv, dx, dy)
                   : textureGrad(image, rest, vec2(1.0 / viewport.x, 0.0), vec2(0.0, -1.0 / viewport.y));
+  vec2 sx = dFdx(surface.xy), sy = dFdy(surface.xy);
+  if (painted && (abs(surface.z) > 0.001 || dot(slope, slope) > 1e-6)) {
+    // Transform the smooth material slopes through the deformed triangle.
+    vec3 tangent = vec3(sx, dot(slope, dx * fieldSize * vec2(1.0, -1.0)));
+    vec3 bitangent = vec3(sy, dot(slope, dy * fieldSize * vec2(1.0, -1.0)));
+    vec3 n = normalize(cross(tangent, bitangent));
+    vec3 light = normalize(vec3(-0.45, 0.6, 1.0));
+    vec3 eye = normalize(vec3(-surface.xy, 1.4 * max(fieldSize.x, fieldSize.y) - surface.z));
+    vec3 halfDir = normalize(light + eye);
+    // Relight the photo relative to its flat state. The recessed floor sees
+    // less ambient light; a broad highlight fades there instead of turning white.
+    float cavity = smoothstep(0.0, 1.4, recess);
+    float diffuse = dot(n, light) - light.z;
+    float gloss = pow(max(dot(n, halfDir), 0.0), 14.0) - pow(halfDir.z, 14.0);
+    float exposure = 1.0 + 0.42 * diffuse - 0.22 * cavity;
+    color.rgb *= sqrt(max(0.48, exposure));
+    color.rgb += (color.a - color.rgb) * (0.08 * max(gloss, 0.0) * (1.0 - cavity));
+    color.rgb = min(color.rgb, vec3(color.a));
+  }
   if (overlay <= 0.0) return;
 
-  // Painted weight, before focus and edge softening. Match the brush scale in style.css.
+  // Show the effective weight after pivot falloff and softening, keeping the painted outline.
   float lit = 0.0;
   vec3 veil = color.rgb;
   for (int i = 0; i < layers; i++) {
     if (tone[i].w == 0.0) continue;
-    float weight = texelFetch(fields, ivec3(at, i), 0).w;
-    if (weight == 0.0) continue;
+    vec4 field = texelFetch(fields, ivec3(at, i), 0);
+    if (field.w == 0.0) continue;
+    float weight = clamp(field.x * tone[i].w, 0.0, 1.0);
     lit = max(lit, i == current ? 1.0 : 0.6);
     if (i == current) {
       vec3 ramp = mix(vec3(0.04, 0.42, 1.0), vec3(0.1, 0.9, 0.7), min(1.0, weight * 2.0));
@@ -124,7 +177,7 @@ void main() {
 export class Renderer {
   constructor(canvas) {
     this.canvas = canvas;
-    const gl = this.gl = canvas.getContext('webgl2', { antialias: false, depth: false });
+    const gl = this.gl = canvas.getContext('webgl2', { antialias: false, depth: true });
     if (!gl) throw new Error('WebGL2 unavailable');
     const program = gl.createProgram();
     for (const [type, src] of [[gl.VERTEX_SHADER, VERT], [gl.FRAGMENT_SHADER, FRAG]]) {
@@ -207,11 +260,12 @@ export class Renderer {
     gl.uniform2fv(this.loc('wave'), wave);
     gl.uniform4fv(this.loc('shape'), shape);
     gl.uniform2fv(this.loc('press'), press);
-    let count = 0;
+    let count = 0, raised = false;
     for (let i = 0; i < poses.length && count < MAX_PULLS; i++) {
       for (const p of poses[i].pulls) {
         gl.uniform4f(this.loc(`pullSpot[${count}]`), p.x, p.y, p.sigma, i);
-        gl.uniform2f(this.loc(`pullSkin[${count}]`), p.lx, p.ly);
+        gl.uniform4f(this.loc(`pullSkin[${count}]`), p.lx, p.ly, p.lz ?? 0, p.rise ?? 0);
+        raised ||= !!p.depth;
         if (++count === MAX_PULLS) break;
       }
     }
@@ -224,6 +278,10 @@ export class Renderer {
       gl.uniform1f(this.loc('time'), marks.time);
       gl.uniform1f(this.loc('dpr'), globalThis.devicePixelRatio || 1);
     }
+    if (raised) {
+      gl.enable(gl.DEPTH_TEST);
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+    } else gl.disable(gl.DEPTH_TEST);
     gl.drawElements(gl.TRIANGLES, this.count, gl.UNSIGNED_INT, 0);
   }
 

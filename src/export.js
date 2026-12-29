@@ -38,6 +38,44 @@ export async function exportClip(job) {
   }
 }
 
+/** Decode the actual capture (including pan and zoom), not the current preset or paint. */
+export async function exportRecording({ url, seconds, format, fps, signal, onProgress }) {
+  const video = document.createElement('video');
+  video.muted = video.playsInline = true;
+  const waitFor = (event) => new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const done = () => {
+      video.onerror = video[event] = null;
+      signal.removeEventListener('abort', done);
+      if (signal.aborted || video.error) reject(signal.reason ?? video.error);
+      else resolve();
+    };
+    signal.addEventListener('abort', done);
+    video.onerror = video[event] = done;
+  });
+  try {
+    video.src = url;
+    await waitFor('onloadeddata');
+    // MediaRecorder's WebM often has no duration header. Use the capture clock then.
+    const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : seconds;
+    const frames = Math.max(1, Math.round(duration * fps));
+    const job = { width: video.videoWidth, height: video.videoHeight, frames, fps: frames / Math.max(duration, 1 / fps), alpha: false };
+    return await { gif, webp }[format](job, async (encode) => {
+      for (let i = 0; i < frames; i++) {
+        signal.throwIfAborted();
+        // Even at t=0, loadeddata can precede a drawable frame. GIF builds its palette from it.
+        video.currentTime = i / job.fps;
+        await waitFor('onseeked');
+        await encode(i, video);
+        onProgress((i + 1) / frames);
+      }
+    });
+  } finally {
+    video.removeAttribute('src');
+    video.load();
+  }
+}
+
 function readable(width, height) {
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -96,13 +134,18 @@ async function gif({ width, height, frames, fps, alpha }, eachFrame) {
   return new Blob([out.bytesView()], { type: 'image/gif' });
 }
 
-async function webp({ width, height, frames: count, fps, alpha, fields: [field], bounds: b }, eachFrame) {
+async function webp({ width, height, frames: count, fps, alpha, fields, bounds: b }, eachFrame) {
   const delays = frameDelays(count, fps, 1000);
-  // After a full first frame only the moving rectangle is stored. Offsets must be even.
-  const sx = width / field.w, sy = height / field.h;
-  const x = Math.max(0, Math.floor((b[0] - 1) * sx / 2) * 2), y = Math.max(0, Math.floor((b[1] - 1) * sy / 2) * 2);
-  const w = Math.min(width, Math.ceil((b[2] + 1) * sx)) - x, h = Math.min(height, Math.ceil((b[3] + 1) * sy)) - y;
-  const full = readable(width, height), part = readable(w, h);
+  // Only preset loops have a fixed moving rectangle. Recordings can move the whole picture.
+  let x = 0, y = 0, w = width, h = height;
+  if (b) {
+    const sx = width / fields[0].w, sy = height / fields[0].h;
+    x = Math.max(0, Math.floor((b[0] - 1) * sx / 2) * 2);
+    y = Math.max(0, Math.floor((b[1] - 1) * sy / 2) * 2);
+    w = Math.min(width, Math.ceil((b[2] + 1) * sx)) - x;
+    h = Math.min(height, Math.ceil((b[3] + 1) * sy)) - y;
+  }
+  const full = readable(width, height), part = w === width && h === height ? full : readable(w, h);
   const frames = [];
   await eachFrame(async (i, canvas) => {
     const rect = i ? { x, y, w, h } : { x: 0, y: 0, w: width, h: height };

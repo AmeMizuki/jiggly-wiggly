@@ -1,13 +1,13 @@
 import '@fontsource/huninn/index.css';
 import {
   LINK_RANGES, MASK_SIZE, MAX_KEYS, MAX_LAYERS, MAX_LINKS, MAX_SECONDS, PRESETS, RANGES, SHAPES, WAVE, addPoses, axis, bakeLoop, bakeRig, coreRatio, createField, fitSize,
-  loopInfo, poseAt, poseRig, poseSwing, rigAt, rigGain, settleAxis, stamp, swingAmount, swingPhase, trailing,
+  loopInfo, poseAt, poseRig, poseSwing, rigAt, rigGain, settleAxis, stamp, swingAmount, trailing,
 } from './core.js';
-import { bakePull, createToy, paintAt, samplePull } from './toy.js';
+import { bakePull, createToy, liftLayers, moveFingertip, paintAt, samplePull } from './toy.js';
 import { bakeKnocks, findPairs, knockAt, knockPose, knocksRest, moveOf, restKnocks, stepKnocks } from './contact.js';
 import { createCurveEditor } from './curve.js';
 import { Renderer } from './renderer.js';
-import { exportClip } from './export.js';
+import { exportClip, exportRecording } from './export.js';
 import { applyLanguage, t, toggleLanguage } from './i18n.js';
 import { imageUrl, nameFromUrl, proxied } from './source.js';
 
@@ -19,7 +19,7 @@ const MAX_IMAGE = 2048, UNDO_LIMIT = 40, MAX_ZOOM = 8, MAX_BACKING = 2400;
 
 const TONES = ['#0a45db', '#e0246e', '#0b9450', '#7c3aed', '#e85d00', '#0092b8', '#a16207', '#be123c',
   '#4d7c0f', '#c026d3', '#0f766e', '#1e3a8a', '#9a3412', '#6b7280', '#db7093', '#5b8def'];
-const brush = { size: 30, hardness: 100 };
+const brush = { size: 30, hardness: 100, slapForce: 65, pressForce: 75, pressSize: 20 };
 let playing = !reduceMotion.matches;
 let clock = 0; // 0..1 through the clip, including any rest at the end
 
@@ -85,7 +85,7 @@ try {
   console.error(err);
   renderer = null;
 }
-view.addEventListener('webglcontextlost', (e) => { e.preventDefault(); renderer = null; });
+view.addEventListener('webglcontextlost', (e) => { e.preventDefault(); renderer = null; stopRecording(); });
 view.addEventListener('webglcontextrestored', () => {
   renderer = new Renderer(view);
   renderer.setImage(image);
@@ -212,17 +212,16 @@ for (const [name, params] of Object.entries(PRESETS)) {
 $('presets').querySelector('input').checked = true;
 
 function usePreset(name, reset = false) {
-  const { hold, swings, swingAxis: previousSwing } = layer.params;
+  const { swings, swingAxis: previousSwing } = layer.params;
   layer.preset = name;
   layer.params = presetParams(name, layer.params, name === 'custom' && !reset ? design : undefined);
-  if (!reset && previousSwing && layer.params.swingAxis) Object.assign(layer.params, { hold, swings });
+  if (!reset && previousSwing && layer.params.swingAxis) layer.params.swings = swings;
   editor.deselect();
   layer.dirty = true; // focus shapes the field
   showParams();
   restart();
   if (name === 'pull') {
     takeKnown = true;
-    setTool('hand'); // a pull of their own replaces the sample
     setHint(layer.take ? null : 'hintPull');
   } else if (hint === 'hintPull') setHint(null);
   refreshMotion();
@@ -340,6 +339,7 @@ function drawSwing(at, gain) {
 for (const panel of [$('advanced'), $('curveDetails')]) panel.addEventListener('toggle', () => { needsDraw = true; });
 $('presets').addEventListener('change', (e) => usePreset(e.target.value));
 $('presets').addEventListener('click', (e) => {
+  if (e.target.name === 'preset' && handling()) setTool('brush');
   if (e.target.value === layer.preset && layer.params.swingAxis) {
     playing = true;
     restart();
@@ -361,7 +361,7 @@ function currentPull(l) {
 const STILL = addPoses();
 /** Where in its own loop (0..1) a layer is at frame `at` of the clip. */
 function phaseOf(l, at) {
-  if (l.params.swingAxis) return swingPhase(l.loop, at);
+  if (l.params.swingAxis) return at / l.loop.frames;
   const u = Math.min(1, at / (l.loop.activeFrames ?? l.loop.frames)) - l.params.delay / 100 / (replaying(l) ? 1 : l.loop.cycles);
   return u - Math.floor(u);
 }
@@ -386,11 +386,6 @@ function poseOf(l, at, gain = 1) {
   const own = ownPose(l, at, gain), k = contact.table ? contact.bodies.indexOf(l) : -1;
   if (k < 0) return own;
   if (l.params.links) gain *= rigGain(l.loop, at);
-  if (l.params.swingAxis) {
-    // A neighbouring layer must not pull a resting layer off its starting pose.
-    const u = swingPhase(l.loop, at), t = Math.min(1, u * 8, (1 - u) * 4);
-    gain *= t * t * (3 - 2 * t);
-  }
   return addPoses(own, knockAt(contact.table, contact.bodies.length, k, at / l.loop.frames, gain));
 }
 
@@ -445,7 +440,7 @@ function refreshMotion(key) {
   body.setAttribute('d', lines.body);
   centre.setAttribute('d', lines.centre);
   const hold = +((loop.frames - (loop.activeFrames ?? loop.frames)) / fps()).toFixed(2);
-  $('loopInfo').textContent = params.swingAxis ? t('swingLoop', loop.seconds, hold, loop.swings)
+  $('loopInfo').textContent = params.swingAxis ? t('swingLoop', loop.seconds, loop.swings)
     : replaying(layer) ? t('loopPull', seconds()) : t(params.links ? 'loopRig' : 'loop', loop.cycles, seconds(), hold);
   $('reset').hidden = Object.entries(PRESETS[layer.preset]).every(([k, v]) => JSON.stringify(params[k]) === JSON.stringify(v));
   if (params.angle !== undefined) document.querySelector('.compass').style.rotate = `${-params.angle}deg`;
@@ -474,7 +469,7 @@ function syncMotion() {
 }
 
 function refreshPlay() {
-  const action = playing ? 'pause' : 'play';
+  const action = playing && !handling() ? 'pause' : 'play';
   $('play').title = t(action);
   $('play').setAttribute('aria-label', $('play').title);
   $('play').querySelector('use').setAttribute('href', `#i-${action}`);
@@ -484,7 +479,13 @@ function restart() {
   needsDraw = true;
   refreshPlay();
 }
-function togglePlay() { playing = !playing; refreshPlay(); }
+function togglePlay() {
+  if (handling()) {
+    playing = true;
+    setTool('brush');
+  } else playing = !playing;
+  refreshPlay();
+}
 $('play').addEventListener('click', togglePlay);
 
 /* ---------- layers ---------- */
@@ -579,7 +580,7 @@ $('layerHide').addEventListener('click', () => hideLayer());
 /** Marks the centre of the edited layer, the spot that wobbles most. */
 function placePivot() {
   const mark = $('pivot');
-  mark.hidden = !layer.pivot || layer.hidden || tool() === 'hand';
+  mark.hidden = !layer.pivot || layer.hidden || handling();
   if (mark.hidden) return;
   const { w, h } = layer.field;
   mark.style.setProperty('--tone', TONES[layer.tone]);
@@ -604,6 +605,7 @@ async function loadImage(url, name) {
   alpha = false;
   for (let i = 3; i < data.length; i += 4) if (data[i] < 250) { alpha = true; break; }
 
+  stopRecording();
   image = canvas;
   view.classList.toggle('alpha', alpha);
   fileName = name.replace(/\.[^.]+$/, '') || 'image';
@@ -621,6 +623,10 @@ async function loadImage(url, name) {
   undo = [];
   redo = [];
   stroke = pull = gesture = null;
+  releaseLift();
+  releasePress();
+  touches.clear();
+  fit.classList.remove('holding');
   renderer?.setImage(image);
   zoom = 1;
   restart();
@@ -748,7 +754,8 @@ addEventListener('drop', (e) => {
 
 function setHint(key, isError = false) {
   hint = key;
-  $('hint').textContent = key ? t(key) + (!isError && coarse.matches ? t('hintPinch') : '') : '';
+  const pinch = !isError && coarse.matches && key !== 'hintLiftTouch' && key !== 'hintPress';
+  $('hint').textContent = key ? t(key) + (pinch ? t('hintPinch') : '') : '';
   $('hint').classList.toggle('error', isError);
 }
 
@@ -838,11 +845,20 @@ fit.addEventListener('wheel', (e) => {
 /* ---------- painting ---------- */
 
 const tool = () => document.querySelector('[name=tool]:checked').value;
+const liftMode = $('liftMode'), pressDirection = $('pressDirection');
+const touchScreen = navigator.maxTouchPoints > 0 || coarse.matches;
+$('liftOptions').hidden = touchScreen;
+const splitLift = (e) => !touchScreen && e.pointerType === 'mouse' && liftMode.value === 'split';
+const handHints = { hand: 'hintHand', press: 'hintPress', slap: 'hintSlap', lift: 'hintLift', shake: 'hintShake' };
+const handling = () => tool() in handHints;
 const brushRadius = () => brush.size * MASK_SIZE / (2 * Math.max(image.width, image.height));
 let stroke = null; // { id, type, start, x, y, redo, moves: whether it moves the centre instead of painting }
 let gesture = null; // two-finger pinch, or { pointer } dragging the picture
 let pull = null; // { id, layer, from, spot, path, last } while a painted area is held with the hand tool
 const touches = new Map();
+const fingers = new Map();
+let hands = []; // both follow one pointer until a second finger takes one
+const supports = $('supports');
 let overlay = 0, overlayHold = 0;
 
 function setTool(name) {
@@ -852,17 +868,24 @@ function setTool(name) {
 }
 /** The eraser always wipes clean, so hardness means nothing to it. */
 function refreshTool() {
-  const off = tool() === 'eraser', hand = tool() === 'hand', center = tool() === 'center';
+  const off = tool() === 'eraser', hand = handling(), center = tool() === 'center';
+  releaseLift();
+  releasePull(false);
+  releasePress();
+  handHints.lift = touchScreen ? 'hintLiftTouch' : liftMode.value === 'split' ? 'hintLiftSplit' : 'hintLift';
+  needsDraw = true;
+  refreshPlay();
   sliders.hardness.range.disabled = sliders.hardness.number.disabled = off;
   sliders.hardness.range.parentElement.classList.toggle('off', off);
-  fit.classList.toggle('hand', hand);
-  fit.classList.toggle('center', center);
+  const point = center || tool() === 'slap' || tool() === 'press';
+  fit.classList.toggle('hand', hand && !point);
+  fit.classList.toggle('center', point);
   placePivot();
   if (hand || center) {
     ring.hidden = true;
-    overlayHold = performance.now() + 1200; // shows what there is to grab
-    setHint(hand ? 'hintHand' : 'hintCenter');
-  } else if (hint === 'hintHand' || hint === 'hintCenter') setHint(null);
+    overlayHold = hand ? 0 : performance.now() + 1200;
+    setHint(hand ? handHints[tool()] : 'hintCenter');
+  } else if (Object.values(handHints).includes(hint) || hint === 'hintCenter') setHint(null);
 }
 function releasePull(keep) {
   if (!pull) return;
@@ -875,22 +898,121 @@ function releasePull(keep) {
   if (replaying(l)) { refreshMotion(); setResult(null); }
   else if (!takeKnown) setHint('hintTaken');
 }
-/** Hand tool: a painted spot is pulled, anything else drags the picture. */
-function takeHold(e) {
-  const [x, y] = toMask(e);
-  const hit = [layer, ...layers.toReversed()].find((l) => !l.hidden && paintAt(l.field, x, y));
-  const spot = hit && paintAt(hit.field, x, y);
-  if (hit && hit !== layer) selectLayer(hit);
+function releaseLift(id) {
+  for (const hand of hands) if (id === undefined || hand.id === id) {
+    for (const { spot } of hand.contacts) spot.held = false;
+    hand.icon.setAttribute('hidden', '');
+  }
+  hands = id === undefined ? [] : hands.filter((hand) => hand.id !== id);
+  supports.hidden = !hands.length;
+  if (!hands.length && !pull && !gesture) fit.classList.remove('holding');
+}
+// Chorded mouse buttons change on pointermove, not on a second pointerdown.
+function moveHands(e, x, y) {
+  for (const hand of hands) {
+    if (hand.id !== e.pointerId) continue;
+    const held = !hand.button || !!(e.buttons & hand.button);
+    const changed = held !== hand.outer.spot.held;
+    if (changed) hand.icon.toggleAttribute('hidden', !held);
+    for (const { spot, toy } of hand.contacts) {
+      if (changed) {
+        spot.held = held;
+        if (held && !toy.pulls.includes(spot)) toy.pulls.push(spot);
+      }
+      if (held) {
+        spot.tx += x - hand.x;
+        spot.ty += y - hand.y;
+      }
+    }
+    if (held) { hand.x = x; hand.y = y; }
+  }
+}
+
+function pressForce(e, hit) {
+  // Standard touch reports 0.5; pens and pressure-sensitive screens vary around it.
+  const pressure = e.pointerType === 'mouse' ? 1 : 0.25 + 1.5 * e.pressure;
+  return Math.min(1, brush.pressForce / 100 * pressure) * hit.share;
+}
+function movePress(e, { spot, field, mark }, x, y) {
+  const hit = paintAt(field, x, y);
+  mark.hidden = !hit;
+  if (!hit) { spot.force = 0; return; }
+  moveFingertip(spot, x, y, pressDirection.value);
+  spot.force = pressForce(e, hit);
+  const [px, py] = local(e);
+  mark.style.translate = `${px}px ${py}px`;
+}
+function releasePress(id) {
+  for (const [pointer, { spot, mark }] of fingers) if (id === undefined || pointer === id) {
+    spot.held = false;
+    mark.remove();
+    fingers.delete(pointer);
+  }
+}
+
+// Keep impact graphics in the DOM, outside the recorded WebGL surface.
+function showImpact(e) {
+  if (reduceMotion.matches) return;
+  const impact = $('impact'), [x, y] = local(e);
+  impact.style.translate = `${x}px ${y}px`;
+  impact.getAnimations({ subtree: true }).forEach((a) => a.cancel());
+  const size = 0.72 + brush.slapForce / 120;
+  const [ring, rays, sparks] = impact.children;
+  function burst(el, start, end, duration, delay = 0) {
+    el.animate([{ opacity: 1, scale: start }, { opacity: 0.95, offset: 0.26 }, { opacity: 0, scale: end * size }],
+      { duration, delay, easing: 'cubic-bezier(.18,.65,.32,1)' });
+  }
+  burst(ring, 0.12, 1.35, 320);
+  burst(rays, 0.32, 1, 220);
+  burst(sparks, 0.5, 1.45, 260, 35);
+}
+
+function dragStart(e) {
   fit.classList.add('holding');
+  gesture = { pointer: e.pointerId, from: local(e), panX: panX + shiftX.a, panY: panY + shiftY.a };
+}
+function takeHold(e) {
+  const mode = tool(), [x, y] = toMask(e);
+  const hit = mode !== 'shake' && [layer, ...layers.toReversed()].find((l) => !l.hidden && paintAt(l.field, x, y));
+  if (hit && hit !== layer) selectLayer(hit);
   overlayHold = 0;
-  if (spot) {
+  setHint(null);
+  if (!hit) {
+    if (mode === 'hand' || mode === 'shake') dragStart(e);
+    else setHint('hintPainted');
+    return;
+  }
+  const spot = paintAt(hit.field, x, y);
+  if (mode === 'slap') {
+    hit.toy.slap(spot, hit.field.body, brush.slapForce);
+    return showImpact(e);
+  }
+  if (mode === 'press') {
+    const mark = document.createElement('div');
+    mark.className = 'fingertip';
+    fit.append(mark);
+    const finger = { spot: hit.toy.fingertip(spot, pressForce(e, spot), brush.pressSize), field: hit.field, mark };
+    fingers.set(e.pointerId, finger);
+    return movePress(e, finger, x, y);
+  }
+  fit.classList.add('holding');
+  if (mode === 'lift') {
+    hands = liftLayers(layers, x, y).map((contacts, i) => {
+      const icon = supports.children[i];
+      icon.removeAttribute('hidden');
+      const outer = contacts.reduce((a, b) => (i ? a.spot.x > b.spot.x : a.spot.x < b.spot.x) ? a : b);
+      return { id: e.pointerId, contacts, icon, outer, x, y, button: splitLift(e) ? 1 << i : 0 };
+    });
+    moveHands(e, x, y);
+  } else {
     pull = {
       id: e.pointerId, layer: hit, from: [x, y], path: [[0, 0, 0]], last: e.timeStamp,
       spot: hit.toy.grab(spot),
     };
-  } else gesture = { pointer: e.pointerId, from: local(e), panX: panX + shiftX.a, panY: panY + shiftY.a };
+  }
 }
 document.querySelector('.tools').addEventListener('change', (e) => { if (e.target.name === 'tool') refreshTool(); });
+liftMode.addEventListener('change', refreshTool);
 
 function toMask(e) {
   const r = view.getBoundingClientRect();
@@ -932,6 +1054,22 @@ fit.addEventListener('pointerdown', (e) => {
   if (!image) return;
   if (e.pointerType === 'touch') {
     touches.set(e.pointerId, local(e));
+    if (fingers.size) {
+      if (fingers.size < 2) {
+        fit.setPointerCapture(e.pointerId);
+        takeHold(e);
+      }
+      return;
+    }
+    if (hands.length) {
+      if (hands.length === 2 && hands[0].id === hands[1].id) {
+        const [x, y] = toMask(e);
+        const hand = hands[x < hands[0].x ? 0 : 1];
+        Object.assign(hand, { id: e.pointerId, x, y });
+        fit.setPointerCapture(e.pointerId);
+      }
+      return;
+    }
     if (touches.size === 2 && (!stroke || (stroke.type === 'touch' && e.timeStamp - stroke.start < 400))) {
       releasePull(false);
       fit.classList.remove('holding');
@@ -946,20 +1084,17 @@ fit.addEventListener('pointerdown', (e) => {
       gesture = { from: pinchState(), last: pinchState(), zoom, panX, panY };
     }
     if (touches.size > 1) return;
-  } else if (e.button === 1) {
+  } else if (e.button === 1 && !hands.length) {
     fit.setPointerCapture(e.pointerId);
-    gesture = { pointer: e.pointerId, from: local(e), panX: panX + shiftX.a, panY: panY + shiftY.a };
+    dragStart(e);
     return;
   }
-  if (stroke || gesture || pull || e.button !== 0) return;
+  if (stroke || gesture || pull || hands.length || fingers.size) return;
+  if (e.button !== 0 && !(e.button === 2 && tool() === 'lift' && splitLift(e))) return;
   e.preventDefault();
   fit.setPointerCapture(e.pointerId);
   if (document.activeElement !== document.body) document.activeElement.blur();
-  if (tool() === 'hand') {
-    takeHold(e);
-    if (hint) setHint(null);
-    return;
-  }
+  if (handling()) return takeHold(e);
   const grab = tool() === 'brush' && e.target === $('pivot');
   const moves = grab || tool() === 'center';
   if (moves && isEmpty(layer)) return;
@@ -1001,6 +1136,8 @@ fit.addEventListener('pointermove', (e) => {
     }
     return;
   }
+  if (hands.length) return moveHands(e, ...toMask(e));
+  if (fingers.has(e.pointerId)) return movePress(e, fingers.get(e.pointerId), ...toMask(e));
   if (pull?.id === e.pointerId) {
     const [x, y] = toMask(e);
     const dx = pull.spot.tx = x - pull.from[0], dy = pull.spot.ty = y - pull.from[1];
@@ -1036,6 +1173,8 @@ function endPointer(e) {
     gesture = null;
     fit.classList.remove('holding');
   }
+  if (hands.length) releaseLift(e.pointerId);
+  if (fingers.size) releasePress(e.pointerId);
   if (pull?.id === e.pointerId) releasePull(e.type === 'pointerup');
   if (e.pointerId !== stroke?.id) return;
   stroke = null;
@@ -1048,6 +1187,7 @@ function endPointer(e) {
 }
 fit.addEventListener('pointerup', endPointer);
 fit.addEventListener('pointercancel', endPointer);
+fit.addEventListener('lostpointercapture', endPointer);
 fit.addEventListener('pointerleave', () => { if (!stroke) ring.hidden = true; });
 fit.addEventListener('contextmenu', (e) => e.preventDefault());
 
@@ -1065,15 +1205,19 @@ function placeRing(x, y) {
   ring.hidden = false;
 }
 function moveRing(e) {
-  if (!image || tool() === 'hand' || tool() === 'center' || (e.pointerType === 'touch' && !stroke)) return;
+  if (!image || handling() || tool() === 'center' || (e.pointerType === 'touch' && !stroke)) return;
   clearTimeout(ringTimer);
   ring.classList.remove('sample');
   if (stroke?.moves || (!stroke && e.target === $('pivot'))) { ring.hidden = true; return; }
   placeRing(...local(e));
 }
 /** While a brush slider moves there is no pointer on the picture, so show the brush in the middle. */
-function previewBrush() {
-  if (!image) return;
+function previewBrush(key) {
+  if (key === 'pressSize') {
+    for (const { spot } of fingers.values()) spot.size = brush.pressSize;
+    return;
+  }
+  if (!image || handling()) return;
   ring.classList.add('sample');
   placeRing(fit.clientWidth / 2, fit.clientHeight / 2);
   clearTimeout(ringTimer);
@@ -1131,6 +1275,10 @@ const HOTKEYS = {
   e: () => setTool('eraser'),
   c: () => setTool('center'),
   h: () => setTool('hand'),
+  f: () => setTool('press'),
+  s: () => setTool('slap'),
+  l: () => setTool('lift'),
+  g: () => setTool('shake'),
   n: addLayer,
   '[': () => nudge('size', brush.size <= 15 ? -1 : -5),
   ']': () => nudge('size', brush.size < 15 ? 1 : 5),
@@ -1219,13 +1367,26 @@ function tick(now) {
     const radius = (field.radius * base[0] * zoom) / field.w; // on screen
     toy.step(sec, mx / sec / radius, my / sec / radius, params);
   }
+  for (const { mark, spot } of fingers.values()) {
+    const diameter = spot.sigma * base[0] * zoom / maskSize[0] * (1 + 0.5 * spot.depth.a);
+    mark.style.width = `${Math.max(9, Math.round(diameter))}px`;
+  }
+  if (hands.length) {
+    supports.hidden = false;
+    for (const { outer: { spot: p, toy }, icon } of hands) {
+      const x = p.x + p.lx + toy.wave[0] * p.radius * p.share;
+      const y = p.y + p.ly + toy.wave[1] * p.radius * p.share;
+      icon.style.translate = `${panX + shiftX.a + x / maskSize[0] * base[0] * zoom}px ${panY + shiftY.a + y / maskSize[1] * base[1] * zoom}px`;
+    }
+  }
   const busy = layers.some((l) => l.toy.active) || !knocksRest(contact.live);
-  gain = stroke ? 0 : Math.min(1, Math.max(0, gain + (busy ? -sec / 0.12 : sec / 0.7)));
+  const manual = handling();
+  gain = stroke || manual ? 0 : Math.min(1, Math.max(0, gain + (busy ? -sec / 0.12 : sec / 0.7)));
   if (replaying(layer) && gain && gain < 1 && !busy) { gain = 1; clock = 0; }
 
   // Sample the same motion continuously for the display. Only the encoder steps by whole frames.
-  if (playing && !stroke) clock = (clock + dt / 1000 / seconds()) % 1;
-  const handled = busy || gain < 1;
+  if (playing && !stroke && !manual) clock = (clock + dt / 1000 / seconds()) % 1;
+  const handled = busy || (!manual && gain < 1);
   const frame = Math.min(clock * layer.loop.frames, contact.restFrame ?? Infinity);
 
   const wanted = $('show').checked || stroke || now < overlayHold ? 1 : 0;
@@ -1235,27 +1396,162 @@ function tick(now) {
     overlay = wanted ? Math.min(1, overlay + step) : Math.max(0, overlay - step);
     needsDraw = true;
   }
-  if (frame === lastFrame && !needsDraw && !handled && !overlay) return;
+  const capture = recording && now >= recording.next;
+  if (frame === lastFrame && !needsDraw && !handled && !overlay && !capture) return;
   lastFrame = frame;
   needsDraw = busy; // one more frame once it has come to rest
   const eased = gain * gain * (3 - 2 * gain);
-  let poses = layers.map((l) => (l.toy.active ? addPoses(l.toy, poseOf(l, frame, eased)) : poseOf(l, frame, eased)));
+  let poses = layers.map((l) => {
+    const preset = eased ? poseOf(l, frame, eased) : STILL;
+    return l.toy.active ? addPoses(l.toy, preset) : preset;
+  });
   if (busy && !stroke && contact.pairs.length) {
     const { bodies, pairs, live } = contact, moves = bodies.map((l) => moveOf(poses[layers.indexOf(l)], l.field.body.span));
     for (let i = 0, n = Math.ceil(sec * 240); i < n; i++) stepKnocks(live, pairs, moves, sec / n);
     poses = layers.map((l, i) => { const k = live[bodies.indexOf(l)]; return k ? addPoses(poses[i], knockPose(k.x.a, k.y.a, k.press)) : poses[i]; });
   } else if (!busy || stroke) contact.live = restKnocks(contact.bodies.length);
   drawSwing(frame, layer.params.links ? eased * rigGain(layer.loop, frame) : eased);
-  renderer.draw(poses, {
-    amount: overlay, time: reduceMotion.matches ? 0 : now / 1400, current: layers.indexOf(layer),
+  // WebGL's drawing buffer is only available in this frame, before compositing.
+  const marks = {
+    amount: capture ? 0 : overlay, time: reduceMotion.matches ? 0 : now / 1400, current: layers.indexOf(layer),
     tones: layers.map((l) => [1, 3, 5].map((i) => parseInt(TONES[l.tone].slice(i, i + 2), 16) / 255).concat(l.hidden ? 0 : 1 / l.field.radius)),
-  });
+  };
+  renderer.draw(poses, marks);
+  if (capture) {
+    recordFrame(now);
+    if (overlay) renderer.draw(poses, { ...marks, amount: overlay });
+  }
   const line = $('trace').lastElementChild;
   const phase = frame >= layer.loop.activeFrames ? 1 : phaseOf(layer, frame);
   line.setAttribute('x1', phase * 200);
   line.setAttribute('x2', phase * 200);
   if (layer.params.curves && $('curveDetails').open) editor.cursor((phase * layer.loop.cycles) % 1);
 }
+
+/* ---------- live recording ---------- */
+
+const recordButton = $('record'), timer = recordButton.querySelector('time');
+const player = $('recording').querySelector('video');
+let recording = null, recordedSeconds = 0, conversion = null;
+const liveFormats = document.querySelectorAll('[data-live-format]');
+const convertNote = $('convertNote');
+$('recording').addEventListener('toggle', (e) => {
+  if (e.newState === 'closed') {
+    player.pause();
+    conversion?.abort();
+  }
+});
+
+for (const button of liveFormats) button.addEventListener('click', async () => {
+  if (conversion) return conversion.abort();
+  const format = button.dataset.liveFormat, label = button.textContent;
+  const name = $('saveRecording').download.replace(/\.[^.]+$/, `.${format}`);
+  player.pause();
+  conversion = new AbortController();
+  for (const other of liveFormats) other.disabled = other !== button;
+  button.textContent = t('cancel');
+  convertNote.classList.remove('error');
+  const onProgress = (p) => { convertNote.textContent = t('converting', label, Math.round(p * 100)); };
+  onProgress(0);
+  try {
+    const blob = await exportRecording({
+      url: player.src, seconds: recordedSeconds, format, fps: fps(), signal: conversion.signal, onProgress,
+    });
+    conversion.signal.throwIfAborted();
+    const href = URL.createObjectURL(blob);
+    const link = Object.assign(document.createElement('a'), { href, download: name });
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(href), 60000);
+    convertNote.textContent = '';
+  } catch (err) {
+    convertNote.classList.toggle('error', !conversion.signal.aborted);
+    convertNote.textContent = t(conversion.signal.aborted ? 'cancelled' : 'errConvert');
+    if (!conversion.signal.aborted) console.error(err);
+  } finally {
+    conversion = null;
+    button.textContent = label;
+    for (const other of liveFormats) other.disabled = false;
+  }
+});
+
+function refreshRecord() {
+  recordButton.classList.toggle('recording', !!recording);
+  recordButton.querySelector('span').textContent = t(recording ? 'stop' : 'record');
+  recordButton.setAttribute('aria-label', recordButton.querySelector('span').textContent);
+  timer.hidden = !recording;
+  $('review').hidden = !!recording || !player.src;
+}
+
+function stopRecording() {
+  if (recording?.recorder.state !== 'recording') return;
+  recordButton.disabled = true;
+  recording.recorder.stop();
+  recording = null;
+}
+
+// CSS moves the entire view when shaken. Composite it into the resting picture's frame
+// so the recording includes that movement as well as the deformation inside the canvas.
+function recordFrame(now) {
+  const { ctx, start } = recording, { width, height } = ctx.canvas;
+  const x = panX + shiftX.a - settle(0, base[0], fit.clientWidth, pad[3], pad[1]);
+  const y = panY + shiftY.a - settle(0, base[1], fit.clientHeight, pad[0], pad[2]);
+  ctx.fillRect(0, 0, width, height);
+  ctx.drawImage(view, x * width / base[0], y * height / base[1], width * zoom, height * zoom);
+  const elapsed = Math.max(0, Math.floor((now - start) / 1000));
+  if (elapsed !== recording.elapsed) {
+    timer.textContent = `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, '0')}`;
+    recording.elapsed = elapsed;
+  }
+  recording.last = now;
+  recording.next = now + 1000 / 30 - 1;
+}
+
+recordButton.addEventListener('click', () => {
+  if (recording) return stopRecording();
+  if (!renderer) return setHint('errGl', true);
+  const canvas = document.createElement('canvas'), name = fileName;
+  [canvas.width, canvas.height] = outputSize();
+  const ctx = canvas.getContext('2d', { alpha: false });
+  ctx.fillStyle = getComputedStyle(stage).backgroundColor;
+  let stream;
+  const cleanup = () => stream?.getTracks().forEach((track) => track.stop());
+  try {
+    const mimeType = ['video/webm', 'video/mp4'].find((type) => globalThis.MediaRecorder?.isTypeSupported(type));
+    if (!mimeType || !canvas.captureStream) return setHint('errRecord', true);
+    stream = canvas.captureStream(30);
+    const recorder = new MediaRecorder(stream, { mimeType }), chunks = [];
+    let failed = false;
+    recorder.ondataavailable = ({ data }) => { if (data.size) chunks.push(data); };
+    recorder.onerror = () => { failed = true; };
+    const capture = { ctx, recorder, start: performance.now(), next: 0 };
+    recorder.onstop = () => {
+      cleanup();
+      recording = null;
+      recordButton.disabled = false;
+      if (failed || !chunks.length) {
+        refreshRecord();
+        return setHint('errRecord', true);
+      }
+      const type = chunks[0].type || recorder.mimeType;
+      recordedSeconds = Math.max(1 / 30, ((capture.last ?? capture.start) - capture.start) / 1000);
+      convertNote.textContent = '';
+      if (player.src) URL.revokeObjectURL(player.src);
+      player.src = $('saveRecording').href = URL.createObjectURL(new Blob(chunks, { type }));
+      $('saveRecording').download = `${name}-live.${type.startsWith('video/mp4') ? 'mp4' : 'webm'}`;
+      refreshRecord();
+      $('recording').showPopover();
+    };
+    recorder.start(1000);
+    recording = capture;
+    timer.textContent = '0:00';
+    if (!handling()) setTool('hand');
+    refreshRecord();
+  } catch (err) {
+    cleanup();
+    console.error(err);
+    setHint('errRecord', true);
+  }
+});
 
 /* ---------- export ---------- */
 
@@ -1344,9 +1640,12 @@ function refreshLanguage() {
     host.querySelector('[type=number]').setAttribute('aria-label', `${t('valueOf', t(host.dataset.key))} ${host.querySelector('.unit').textContent}`);
   }
   sliders.hardness.range.parentElement.title = t('hardnessTip');
+  sliders.pressSize.range.parentElement.title = t('pressSizeTip');
   for (const el of document.querySelectorAll('[data-key=spring]')) el.title = t('springTip');
   for (const el of document.querySelectorAll('.slider[data-key=focus]')) el.title = t('focusTip');
   for (const [key, tip] of Object.entries(t('tips'))) sliders[key].range.parentElement.title = tip;
+  for (const input of document.querySelectorAll('[name=tool]')) input.parentElement.title = t(input.value);
+  refreshRecord();
   $('pivot').title = t('dragCenter');
   $('show').parentElement.title = `${t('showArea')} (M)`;
   for (const o of $('seconds').options) o.textContent = t('sec', o.value);
@@ -1373,4 +1672,5 @@ for (const [x0, x1, y, r, hard] of [[0.36, 0.76, 0.30, 0.17, 1], [0.34, 0.80, 0.
 layer.pivot = [0.55 * maskSize[0], 0.36 * maskSize[1]];
 placePivot();
 showLayers();
+recordButton.disabled = false;
 requestAnimationFrame(tick);

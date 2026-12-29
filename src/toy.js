@@ -1,9 +1,10 @@
 // What a layer does when it is handled: thrown around with the picture, or pulled and let go. No DOM.
-import { MAX_LAG, TAU, WAVE, addPoses, axis, restLinks, rigPose, settleAxis, stepLinks, trailing, tuneLinks } from './core.js';
+import { MAX_LAG, MAX_LAYERS, TAU, WAVE, addPoses, axis, restLinks, rigPose, settleAxis, stepLinks, trailing, tuneLinks } from './core.js';
 
-export const MAX_PULLS = 8; // over all layers together
+export const MAX_PULLS = MAX_LAYERS * 2; // one pair of supports per layer
 const STEP = 1 / 240;
 const BODY_HZ = 1.9, BODY = TAU * BODY_HZ, SKIN = TAU * 2.5; // the whole layer is slower than the spot that was pulled
+const IMPACT = TAU * 3.5; // a short, sharp surface hit before the slower body rebounds
 const REACH = 0.45; // the body never moves further than this many radii, or the picture folds
 const DRAG = 0.3; // how much of a pull the whole layer follows
 const TRAIL = 128; // steps of the past kept for the outer parts to follow
@@ -12,6 +13,22 @@ const soft = (x, y, cap) => cap / Math.hypot(cap, x, y); // 1:1 for small moves,
 const springiness = (spring) => 0.32 - 0.25 * (spring / 100); // damping ratio
 const BODY_DAMPING = 0.8; // the body rings a little longer than the skin
 const quiet = (s, eps) => Math.abs(s.a) < eps && Math.abs(s.va) < eps * 12;
+
+const PRESS_AXES = { front: [0, 0], down: [0, 1], right: [1, 0], up: [0, -1], left: [-1, 0] };
+
+/** Follow the last half-fingertip of travel. Distance, not event rate, sets the angle. */
+export function moveFingertip(p, x, y, direction) {
+  if (direction === 'auto') {
+    const dx = x - p.x, dy = y - p.y, distance = Math.hypot(dx, dy);
+    if (distance) {
+      const turn = 1 - Math.exp(-distance / (0.45 * p.sigma));
+      p.tx += (dx / distance - p.tx) * turn;
+      p.ty += (dy / distance - p.ty) * turn;
+    }
+  } else [p.tx, p.ty] = PRESS_AXES[direction];
+  p.x = x;
+  p.y = y;
+}
 
 export function createToy() {
   const x = axis(), y = axis(), trail = new Float32Array(TRAIL * 2);
@@ -22,7 +39,7 @@ export function createToy() {
     pulls: [],
     /** Offset of the whole layer now and ever further back, see WAVE. */
     wave: new Float32Array(WAVE * 2),
-    roll: 0, stretch: 0,
+    roll: 0, stretch: 0, press: [0, 0],
     active: false,
     /** Pendulums of a rigged layer, shaken by hand; see stepLinks(). */
     links: [],
@@ -32,7 +49,7 @@ export function createToy() {
       vx = vy = 0;
       trail.fill(0);
       this.wave.fill(0);
-      this.roll = this.stretch = 0;
+      this.roll = this.stretch = this.press[0] = 0;
       this.pulls.length = 0;
       this.links = [];
       this.active = false;
@@ -48,6 +65,58 @@ export function createToy() {
       this.pulls.push(pull);
       this.active = true;
       return pull;
+    },
+
+    /** A fingertip sinks in under sustained pressure; a short tap still displaces the surface. */
+    fingertip(spot, force, size) {
+      this.pulls = this.pulls.filter((p) => p.held || !p.depth);
+      const p = this.grab(spot);
+      p.size = size;
+      p.sigma = Math.max(1, spot.radius / 60);
+      p.force = force;
+      p.depth = { a: 0.16 * force, va: 6 * force };
+      p.rim = axis();
+      return p;
+    },
+
+    /** Kick the body towards the centre and dent the skin at the point of impact. */
+    slap(spot, centre, force) {
+      const dx = Math.tanh((centre.x - spot.x) / spot.radius), dy = 0.75;
+      const kick = force / 100 * (0.4 + 0.6 * spot.share);
+      const speed = 12 * kick / Math.hypot(dx, dy);
+      x.va += dx * speed;
+      y.va += dy * speed;
+      const cap = Math.max(1, Math.hypot(x.va, y.va) / 18);
+      x.va /= cap;
+      y.va /= cap;
+      // Repeated taps build momentum, not an unbounded stack of dents.
+      this.pulls = this.pulls.filter((p) => !p.impact);
+      const dent = this.grab(spot);
+      dent.held = false;
+      dent.impact = true;
+      dent.sigma *= 0.84;
+      dent.cap *= 0.52;
+      dent.skin[1].a = dent.cap * 0.55 * kick;
+      dent.skin[1].va = IMPACT * dent.cap * kick;
+    },
+
+    /** Two supports on the same painted strip, slightly below the pointer where possible. */
+    lift(field, { x, y, radius }) {
+      this.pulls.length = 0; // new supports replace the previous grip, not its momentum
+      let row = y, left = x, right = x;
+      const painted = (px, py) => px >= 0 && px < field.w && py < field.h &&
+        field.data[(Math.floor(py) * field.w + Math.floor(px)) * 4 + 3] > 0.03;
+      while (row - y < radius * 0.25 && painted(x, row + 1)) row++;
+      while (x - left < radius && painted(left - 1, row)) left--;
+      while (right - x < radius && painted(right + 1, row)) right++;
+      return [-1, 1].map((side) => {
+        const px = (left + right) / 2 + side * (right - left) * 0.25;
+        const hand = this.grab(paintAt(field, px, row));
+        hand.cap *= 0.65;
+        hand.tx = -side * radius * 0.08;
+        hand.ty = -radius * 0.32;
+        return hand;
+      });
     },
 
     /** seconds since the last call, picture velocity in radii/s; spring: how long it keeps wobbling. A rig shakes by its own settings. */
@@ -67,8 +136,18 @@ export function createToy() {
         }
         let tx = 0, ty = 0, held = false;
         for (const p of this.pulls) {
+          if (p.depth) {
+            settleAxis(p.depth, p.held ? p.force : 0, p.held ? 15 : IMPACT, p.held ? 1 : zeta + 0.15, dt);
+            // Turn smoothly without rotating the whole layer or losing the angle at rest.
+            settleAxis(p.skin[0], p.tx, 52, 1, dt);
+            settleAxis(p.skin[1], p.ty, 52, 1, dt);
+            // The displaced filling follows the contact with a slight delay.
+            settleAxis(p.rim, p.depth.a, 24, 0.6 + zeta, dt);
+            continue;
+          }
           if (!p.held) {
-            for (const s of p.skin) settleAxis(s, 0, SKIN, zeta, dt);
+            if (p.impact) settleAxis(p.skin[1], 0, IMPACT, zeta + 0.18, dt);
+            else for (const s of p.skin) settleAxis(s, 0, SKIN, zeta, dt);
             continue;
           }
           const s = soft(p.tx, p.ty, p.cap), gx = p.tx * s, gy = p.ty * s;
@@ -97,8 +176,31 @@ export function createToy() {
         this.wave.set(wave);
         Object.assign(this, { roll, stretch });
       }
-      for (const p of this.pulls) [p.lx, p.ly] = [p.skin[0].a, p.skin[1].a];
-      this.pulls = this.pulls.filter((p) => p.held || !p.skin.every((s) => quiet(s, 0.25)));
+      this.press[0] = 0;
+      for (const p of this.pulls) {
+        if (p.depth) {
+          // The contact starts at 5% and spreads while held. Three sigmas span
+          // the selected fraction of the painted radius; release keeps that footprint.
+          if (p.held) {
+            const target = Math.max(1, p.radius * p.size / 300);
+            p.sigma += (target - p.sigma) * (1 - Math.exp(-14 * seconds));
+          }
+          // Signed heights in mask texels, towards the camera positive. A Gaussian twice
+          // as wide displaces four times the volume at equal height.
+          const depth = p.sigma * p.depth.a;
+          p.lx = 1.15 * depth * p.skin[0].a;
+          p.ly = 1.15 * depth * p.skin[1].a;
+          p.lz = -1.65 * depth;
+          p.rise = 1.65 * p.sigma * p.rim.a / 4;
+          continue;
+        }
+        p.lx = p.skin[0].a;
+        p.ly = p.skin[1].a;
+        if (p.impact) this.press[0] = -0.23 * p.ly / p.cap;
+      }
+      this.pulls = this.pulls.filter((p) => p.held || (p.depth
+        ? !quiet(p.depth, 0.004) || !quiet(p.rim, 0.004)
+        : !p.skin.every((s) => quiet(s, 0.25))));
       const moving = Math.hypot(vx, vy) > 0.01 || ![x, y, ...this.links.flat()].every((s) => quiet(s, 0.004));
       if (!moving && !this.pulls.length) this.clear();
       else this.active = true;
@@ -108,19 +210,37 @@ export function createToy() {
 
 /* ---------- replaying a pull as a loop ---------- */
 
-/** What is painted at a texel, or null where nothing is. share: how much it follows the body, 0..1. */
+/** Weight is the brush strength. Share is the effective response after pivot and rim falloff. */
 export function paintAt(field, x, y) {
   if (x < 0 || y < 0 || x >= field.w || y >= field.h) return null;
   const i = (Math.floor(y) * field.w + Math.floor(x)) * 4, weight = field.data[i + 3];
   return weight > 0.03 ? { x, y, radius: field.radius, weight, share: field.data[i] / field.radius } : null;
 }
 
+function strongestSpot(field) {
+  let best = -1;
+  for (let i = 0; i < field.data.length; i += 4) {
+    if (field.data[i + 3] > 0.03 && (best < 0 || field.data[i] > field.data[best])) best = i;
+  }
+  return best < 0 ? null : paintAt(field, (best / 4) % field.w + 0.5, Math.floor(best / 4 / field.w) + 0.5);
+}
+
+/** One left and one right grip drive all visible layers, even when their paint doesn't overlap. */
+export function liftLayers(layers, x, y) {
+  const sides = [[], []];
+  for (const { field, toy, hidden } of layers) {
+    if (hidden || !field.bounds) continue;
+    const spot = paintAt(field, x, y) ?? strongestSpot(field);
+    if (!spot) continue;
+    toy.lift(field, spot).forEach((p, i) => sides[i].push({ spot: p, toy }));
+  }
+  return sides;
+}
+
 /** Stands in until someone pulls: the spot that moves most, tugged up and sideways. */
 export function samplePull(field) {
   if (!field.bounds) return null;
-  let best = 0;
-  for (let i = 0; i < field.data.length; i += 4) if (field.data[i] > field.data[best]) best = i;
-  const spot = paintAt(field, (best / 4) % field.w, Math.floor(best / 4 / field.w));
+  const spot = strongestSpot(field);
   if (!spot) return null;
   const path = Array.from({ length: 11 }, (_, i) => {
     const s = (i / 10) ** 2 * (3 - i / 5) * spot.radius;

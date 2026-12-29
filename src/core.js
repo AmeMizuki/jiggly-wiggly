@@ -39,7 +39,7 @@ export const LINK_RANGES = {
 };
 export const MAX_LINKS = 4;
 
-const swing = (swingAxis) => ({ swingAxis, swings: 1, hold: 0.2, power: 32, floppy: 45, focus: 35 });
+const swing = (swingAxis) => ({ swingAxis, swings: 1, power: 32, floppy: 45, focus: 35 });
 const link = (length, mobility, reaction, settle) => ({ length, mobility, reaction, settle });
 
 /** Ready-made curves for the designer: keys [when in the beat 0..1, how far -1..1]. */
@@ -88,12 +88,12 @@ export const MAX_LAG = 0.3; // how far the rim trails the centre at floppy 100, 
 export function loopInfo(p, seconds, fps) {
   seconds = clamp(seconds, 1, MAX_SECONDS);
   const frames = Math.round(seconds * clamp(fps, 1, MAX_FPS));
+  if (p.swingAxis) {
+    const maxSwings = Math.max(1, Math.floor(frames / 5));
+    return { frames, seconds, maxSwings, swings: Math.min(p.swings, maxSwings) };
+  }
   const hold = Math.min(Math.round(frames * (p.hold ?? 0) / seconds), Math.floor(frames * (seconds - 0.5) / seconds));
   const activeFrames = frames - hold, activeSeconds = seconds * activeFrames / frames;
-  if (p.swingAxis) {
-    const maxSwings = Math.max(1, Math.floor(activeFrames * (1 - (p.delay ?? 0) / 200) / 5));
-    return { frames, seconds, activeFrames, maxSwings, swings: Math.min(p.swings, maxSwings) };
-  }
   const cycles = clamp(Math.round(p.speed * activeSeconds), 1, Math.max(1, Math.floor(activeFrames / 5)));
   if (p.links) return { frames, seconds, activeFrames, activeSeconds, cycles };
   const zeta = p.damping ? 0.02 + 0.0018 * p.damping : 0.15;
@@ -139,9 +139,6 @@ export function bakeLoop({ frames, seconds, cycles, zeta, hits }, samples = fram
 // Cubic Bézier with time controls at 1/3 and 2/3 and zero velocity at both ends.
 const ease = (t) => t * t * (3 - 2 * t);
 
-/** Hold the final pose until the next clip begins. */
-export const swingPhase = (loop, frame) => Math.min(1, frame / loop.activeFrames);
-
 /** Ease into and out of the pause independently of each layer's beat offset. */
 export function rigGain(loop, frame) {
   if (loop.activeFrames === loop.frames) return 1;
@@ -149,17 +146,11 @@ export function rigGain(loop, frame) {
   return ease(clamp(Math.min(frame, loop.activeFrames - frame) / ramp, 0, 1));
 }
 
-/** Join successive peaks directly. Only the first and last quarter-beats ease to/from rest. */
+/** Delay and rim lag shift the beat, never shorten it. Keep the return stroke a little smaller. */
 export function swingAmount({ power, floppy, delay = 0, swings }, u, ring = 0, count = swings) {
-  const wait = delay / 200, t = (u - wait) / (1 - wait);
-  if (t <= 0 || t >= 1) return 0;
-  // The rim lags in mid-swing but arrives home with the centre.
-  const beat = t * count - 0.12 * floppy / 100 * ring * Math.sin(Math.PI * t);
-  const arc = beat * 2 - 0.5, leg = Math.floor(arc);
-  const value = arc < 0 ? ease(beat * 4)
-    : arc >= 2 * count - 1 ? -0.7 * ease((count - beat) * 4)
-    : leg % 2 ? -0.7 + 1.7 * ease(arc - leg) : 1 - 1.7 * ease(arc - leg);
-  return value * 0.7 * power / 100;
+  const beat = u * count - delay / 200 - 0.12 * floppy / 100 * ring;
+  const s = Math.sin(TAU * (beat - Math.floor(beat)));
+  return s * (0.85 + 0.15 * s) * 0.7 * power / 100;
 }
 
 export function poseSwing(p, u, gain = 1, count = p.swings) {
@@ -430,7 +421,6 @@ export function stamp(mask, w, h, x0, y0, x1, y1, r, hardness, erase) {
   }
 }
 
-const HANG = 0.5;
 const STEEPEST = 1.4; // how much further than the next texel one may move, in texels per radius of motion
 // Even a fine tap between four texels reaches a texel centre at full weight.
 export const coreRatio = (hardness, radius) => Math.max(0.25 + 0.6 * hardness, Math.SQRT1_2 / radius);
@@ -498,8 +488,9 @@ export function createField(w, h) {
 
   const ray = new Float32Array(RAYS), reach = new Float32Array(RAYS);
 
-  /** Falls from 1 at the centre to 0 at the rim, whatever the outline: every ray is measured on its own. */
-  function raiseDome({ from, to, cx, cy }, power) {
+  /** Measure each ray separately so a long stroke can carry motion all the way along its length. */
+  function raiseDome({ from, to, cx, cy, deepest }, focus) {
+    const power = 2 * focus;
     ray.fill(0);
     for (let k = from; k < to; k++) {
       const i = queue[k], x = i % w, dx = x + 0.5 - cx, dy = (i - x) / w + 0.5 - cy;
@@ -515,10 +506,14 @@ export function createField(w, h) {
     for (let k = from; k < to; k++) {
       const i = queue[k], at = turn[i] - 0.5, r = Math.floor(at), f = at - r;
       const far = reach[r % RAYS] * (1 - f) + reach[(r + 1) % RAYS] * f;
-      // Below the centre hangs the weight: down there all of it moves as one, almost to the rim
-      const down = Math.max(0, ((i - (i % w)) / w + 0.5 - cy) / Math.max(1, away[i]));
-      const c = clamp((1 - away[i] / far) * (1 + HANG * down), 0, 1);
-      dome[i] = (c * c * (3 - 2 * c)) ** power;
+      const t = Math.min(1, away[i] / far);
+      const local = away[i] / Math.min(far, deepest);
+      const tight = ease(1 - t) ** power / (1 + (0.55 + 0.45 * power) * local * local);
+      // Firm paint carries motion along the stroke. Ease out the extra reach
+      // across its width so the painted rim need not absorb the entire stretch.
+      const broad = 1 - 0.25 * t * t;
+      const spread = a[i] * (1 - focus) * ease(depth[i] / deepest);
+      dome[i] = tight + spread * (broad - tight);
     }
   }
 
@@ -530,7 +525,7 @@ export function createField(w, h) {
     bounds: null,
     /** The island around the centre, as others bump into it: x, y, how far it moves per radius of motion, and its outline per ray. */
     body: null,
-    /** focus 0 moves the whole area alike, 100 little but the centre. pivot: [x, y] in texels. */
+    /** focus 0 gives a broad peak, 100 a narrow one. pivot: [x, y] in texels. */
     update(mask, { soften, focus }, pivot) {
       for (let i = 0; i < n; i++) a[i] = mask[i] / 255;
       const r = Math.round((soften / 100) * 0.03 * Math.max(w, h));
@@ -565,7 +560,7 @@ export function createField(w, h) {
       if (own && pivot) [own.cx, own.cy] = pivot;
       this.body = own && { x: own.cx, y: own.cy, span: 1, outline: null };
       for (const island of islands) {
-        raiseDome(island, focus / 50);
+        raiseDome(island, focus / 100);
         if (island === own) this.body.outline = reach.slice();
       }
       boxT(dome, b, w, h, 2);
@@ -592,7 +587,8 @@ export function createField(w, h) {
         for (let k = from; k < to; k++) {
           const i = queue[k], x = i % w, y = (i - x) / w;
           const full = (a[i] * R * peak) / most, rim = STEEPEST * depth[i];
-          const A = full * limit(full, 0, rim, 6); // a steeper rim would fold the picture over
+          // Keep the concentrated peak at full strength until the rim actually limits it.
+          const A = full * limit(full, 0, rim, 12);
           data[i * 4] = A;
           data[i * 4 + 1] = (A * (x + 0.5 - cx)) / R;
           data[i * 4 + 2] = (A * (y + 0.5 - cy)) / R;

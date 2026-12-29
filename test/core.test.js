@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { imageUrl } from '../src/source.js';
 import {
-  PRESETS, SHAPES, WAVE, addPoses, bakeLoop, bakeRig, createField, curveAt, fitSize, frameDelays, loopInfo, muxWebP, poseAt, poseRig, poseSwing, rigAt, rigGain, stamp, swingPhase,
+  PRESETS, SHAPES, WAVE, addPoses, bakeLoop, bakeRig, createField, curveAt, fitSize, frameDelays, loopInfo, muxWebP, poseAt, poseRig, poseSwing, rigAt, rigGain, stamp,
 } from '../src/core.js';
 import { bakeKnocks, findPairs, knockAt, moveOf } from '../src/contact.js';
-import { bakePull, createToy, paintAt, samplePull } from '../src/toy.js';
+import { bakePull, createToy, liftLayers, moveFingertip, paintAt, samplePull } from '../src/toy.js';
 
 /** The vertex shader, in JS: how far one layer moves a texel. */
 function shift(field, { wave, swell, roll, stretch, press, coupling }, x, y) {
@@ -148,15 +148,21 @@ test('custom pauses reserve the end of the clip without cutting a beat in half',
   }
 });
 
-test('swings hold at rest before the next excursion, even on short clips and delayed layers', () => {
-  for (const p of [PRESETS.swingX, PRESETS.swingY]) for (const delay of [0, 100]) {
-    for (const [seconds, fps, pause, hold] of [[1, 8, 0.25, 2], [3, 15, p.hold, 3], [5, 10, 1.5, 15], [3, 15, 0, 0], [1, 8, 4.5, 4]]) {
-      const loop = loopInfo({ ...p, hold: pause }, seconds, fps);
-      assert.equal(loop.frames - loop.activeFrames, hold);
-      const pose = (frame) => poseSwing({ ...p, delay }, swingPhase(loop, frame % loop.frames));
-      for (let f = loop.frames - hold; f <= loop.frames; f += 0.5) assert.deepEqual(pose(f), addPoses());
-      const peak = (loop.frames - hold) * (delay ? 0.6 : 0.2);
-      assert.ok(Math.max(...pose(loop.frames + peak).wave.map(Math.abs)) > 0.15);
+test('both axes cross the loop seam at speed, including delayed layers and the trailing rim', () => {
+  for (const [axis, preset] of [PRESETS.swingX, PRESETS.swingY].entries()) {
+    for (const delay of [0, 100]) for (const floppy of [0, 100]) {
+      const p = { ...preset, delay, floppy, swings: 3 };
+      for (const [seconds, fps] of [[1, 8], [3, 15]]) {
+        const { frames, swings } = loopInfo(p, seconds, fps);
+        assert.equal(swings, seconds);
+        const at = (frame) => poseSwing(p, frame / frames, 1, swings).wave;
+        for (let k = axis; k < 2 * WAVE; k += 2) {
+          const before = at(frames)[k] - at(frames - 0.01)[k], after = at(0.01)[k] - at(0)[k];
+          assert.ok(Math.abs(at(frames)[k] - at(0)[k]) < 1e-6);
+          assert.ok(Math.abs(after) > 0.0003 && Math.abs(before / after - 1) < 0.02);
+          assert.equal(at(1)[k ^ 1], 0);
+        }
+      }
     }
   }
 });
@@ -173,26 +179,6 @@ test('consecutive swings cross centre without stopping and stay visible through 
     assert.equal(Math.abs(at(3)), 0);
     assert.equal(loopInfo(p, 1, 8).swings, 1);
     assert.equal(loopInfo(p, 3, 15).swings, 3);
-  }
-});
-
-test('swings reverse on one axis and ease to rest', () => {
-  for (const [axis, preset] of [PRESETS.swingX, PRESETS.swingY].entries()) {
-    for (const delay of [0, 100]) for (const floppy of [0, 100]) {
-      const p = { ...preset, delay, floppy };
-      const pose = (t) => poseSwing(p, t);
-      for (const t of [-0.1, 0, delay / 200, 1, 1.2, 2.5]) assert.deepEqual(pose(t), addPoses());
-      const values = Array.from({ length: 101 }, (_, i) => {
-        const { wave } = pose(i / 100);
-        for (let j = 0; j < WAVE; j++) assert.equal(Math.abs(wave[j * 2 + 1 - axis]), 0);
-        return wave[axis] * (axis ? -1 : 1);
-      });
-      const peak = Math.max(...values), back = -Math.min(...values);
-      assert.ok(peak > 0.2 && back > 0.1 && back < peak);
-      assert.ok(values.indexOf(peak) < values.indexOf(-back));
-      const tail = (t) => Math.abs(pose(t).wave[2 * (WAVE - 1) + axis]);
-      assert.ok(tail(0.995) < 0.35 * tail(0.99), 'decelerates on the last approach');
-    }
   }
 });
 
@@ -220,6 +206,149 @@ const SOFT = { soften: 40, focus: 40 };
 const run = (toy, seconds, vx, spring, each = () => {}) => {
   for (let i = 0; i < seconds * 60; i++) { toy.step(1 / 60, vx, 0, { spring, floppy: 50 }); each(); }
 };
+
+test('fingertips depress independently without translating the skin or the body', () => {
+  const toy = createToy(), spot = { x: 50, y: 50, radius: 40, weight: 1, share: 1 };
+  const light = toy.fingertip(spot, 0.25, 40), firm = toy.fingertip({ ...spot, x: 80 }, 1, 40);
+  run(toy, 1 / 60, 0, 70);
+  const initial = firm.lz + firm.rise;
+  assert.ok(initial < 0 && firm.rise > 0 && firm.rise < -firm.lz / 4);
+  run(toy, 0.5, 0, 70);
+  const bottom = firm.lz + firm.rise;
+  assert.ok(bottom < initial * 2 && bottom < (light.lz + light.rise) * 3);
+  assert.ok(Math.abs(firm.lz + 4 * firm.rise) < 0.02 * firm.sigma, 'displaced volume returns around the finger');
+  assert.ok(toy.wave.every((v) => v === 0));
+  assert.ok(toy.pulls.every((p) => p.lx === 0 && p.ly === 0));
+  firm.held = false;
+  light.force = 0.6;
+  run(toy, 0.15, 0, 70);
+  assert.ok(firm.lz + firm.rise > 0 && light.lz + light.rise < initial);
+  light.held = false;
+  run(toy, 8, 0, 70);
+  assert.equal(toy.active, false);
+});
+
+test('contact starts small, spreads to the chosen size independently of force and retains it on release', () => {
+  const toy = createToy(), spot = { x: 100, y: 100, radius: 120, weight: 1, share: 1 };
+  const small = toy.fingertip(spot, 1, 5), large = toy.fingertip({ ...spot, x: 180 }, 0.5, 100);
+  assert.equal(large.sigma, small.sigma);
+  run(toy, 1 / 60, 0, 70);
+  assert.ok(large.sigma > small.sigma && large.sigma < spot.radius / 6);
+  run(toy, 0.6, 0, 70);
+  assert.ok(Math.abs(large.sigma * 3 - spot.radius) < 0.1);
+  assert.ok(large.sigma > 15 * small.sigma);
+  large.size = 5;
+  run(toy, 0.6, 0, 70);
+  assert.ok(Math.abs(large.sigma - small.sigma) < 0.02);
+  assert.ok(Math.abs(large.lz * 2 - small.lz) < 0.05);
+  const width = large.sigma;
+  large.held = false;
+  run(toy, 0.15, 0, 70);
+  assert.ok(large.lz + large.rise > 0 && large.sigma === width);
+});
+
+test('each dent leans along its own stroke, holds its angle, and follows a reversal', () => {
+  const toy = createToy(), spot = { x: 20, y: 20, radius: 50, weight: 1, share: 1 };
+  const down = toy.fingertip(spot, 1, 50), right = toy.fingertip(spot, 1, 50);
+  moveFingertip(down, 20, 40, 'auto');
+  for (let x = 21; x <= 40; x++) moveFingertip(right, x, 20, 'auto');
+  run(toy, 0.5, 0, 70);
+  assert.ok(down.ly > down.sigma && down.lx === 0 && down.lz < 0);
+  assert.ok(right.lx > right.sigma && right.ly === 0 && right.lz < 0);
+  assert.ok(Math.abs(down.ly - right.lx) < 1e-6);
+  moveFingertip(right, 25, 20, 'auto');
+  run(toy, 0.2, 0, 70);
+  assert.ok(right.lx < 0 && down.ly > down.sigma);
+  assert.ok(toy.wave.every((v) => v === 0));
+  down.held = right.held = false;
+  run(toy, 8, 0, 70);
+  assert.equal(toy.active, false);
+});
+
+test('fixed press directions tilt a stationary contact without reversing its depth', () => {
+  for (const [direction, x, y] of [['down', 0, 1], ['right', 1, 0], ['up', 0, -1], ['left', -1, 0], ['front', 0, 0]]) {
+    const toy = createToy(), p = toy.fingertip({ x: 50, y: 50, radius: 50, weight: 1, share: 1 }, 0.75, 20);
+    moveFingertip(p, 50, 50, direction);
+    run(toy, 0.3, 0, 70);
+    assert.ok(Math.sign(p.lx) === x && Math.sign(p.ly) === y && p.lz + p.rise < 0);
+  }
+});
+
+test('a fingertip released before the first frame still dents and rebounds', () => {
+  const toy = createToy();
+  const finger = toy.fingertip({ x: 50, y: 50, radius: 40, weight: 1, share: 1 }, 1, 20);
+  finger.held = false;
+  run(toy, 1 / 60, 0, 70);
+  assert.ok(finger.lz + finger.rise < 0);
+  run(toy, 0.15, 0, 70);
+  assert.ok(finger.lz + finger.rise > 0);
+});
+
+test('a slap compresses immediately and snaps back ahead of the body', () => {
+  const toy = createToy(), spot = { x: 50, y: 50, radius: 40, weight: 1, share: 1 };
+  toy.slap(spot, spot, 65);
+  run(toy, 1 / 60, 0, 70);
+  assert.ok(toy.press[0] < -0.06 && toy.pulls[0].ly > 4);
+  run(toy, 10 / 60, 0, 70);
+  assert.ok(toy.press[0] > 0 && toy.wave[1] > 0);
+  run(toy, 8, 0, 70);
+  assert.equal(toy.press[0], 0);
+});
+
+test('slaps scale with force, build momentum on repeated taps and ring out', () => {
+  const spot = { x: 20, y: 40, radius: 30, weight: 1, share: 1 };
+  const kick = (force, hits) => {
+    const toy = createToy();
+    for (let i = 0; i < hits; i++) toy.slap(spot, { x: 40 }, force);
+    run(toy, 0.1, 0, 70);
+    const down = toy.wave[1];
+    assert.ok(toy.wave[0] > 0 && toy.pulls.length === 1 && toy.pulls[0].ly > 0);
+    run(toy, 0.2, 0, 70);
+    assert.ok(toy.wave[1] < 0);
+    run(toy, 8, 0, 70);
+    assert.equal(toy.active, false);
+    return down;
+  };
+  assert.ok(kick(100, 1) > kick(25, 1) * 2);
+  assert.ok(kick(50, 2) > kick(50, 1));
+  assert.ok(kick(100, 50) < 0.45);
+});
+
+test('lifting supports two sides, follows independent hands and rebounds on release', () => {
+  const field = createField(100, 100), mask = new Uint8Array(10000), toy = createToy();
+  stamp(mask, 100, 100, 50, 50, 50, 50, 40, 1, false);
+  field.update(mask, SOFT);
+  const [left, right] = toy.lift(field, paintAt(field, 50, 50));
+  run(toy, 0.3, 0, 70);
+  assert.ok(left.x < 50 && right.x > 50 && left.y > 50);
+  assert.ok(left.lx > 0 && right.lx < 0 && left.ly < 0 && right.ly < 0 && toy.wave[1] < 0);
+  left.tx = right.tx = 16;
+  right.ty = 10;
+  run(toy, 0.3, 0, 70);
+  assert.ok(toy.wave[0] > 0 && left.ly < 0 && right.ly > 0);
+  left.held = right.held = false;
+  run(toy, 0.25, 0, 70);
+  assert.ok(toy.wave[0] < 0);
+  run(toy, 8, 0, 70);
+  assert.equal(toy.active, false);
+});
+
+test('one lift carries separated and overlapping layers but leaves hidden and empty ones alone', () => {
+  const layers = Array.from({ length: 16 }, (_, i) => {
+    const field = createField(120, 60), mask = new Uint8Array(7200), x = i % 2 ? 90 : 30;
+    if (i !== 14) stamp(mask, 120, 60, x, 30, x, 30, 24, 1, false);
+    field.update(mask, SOFT, [x, 30]);
+    return { field, toy: createToy(), hidden: i === 15 };
+  });
+  const [left, right] = liftLayers(layers, 30, 30);
+  for (const { spot } of left) spot.held = false;
+  for (const { spot } of right) spot.tx += 15;
+  layers.forEach(({ toy }, i) => {
+    run(toy, 0.3, 0, 70);
+    if (i < 14) assert.ok(toy.wave[1] < 0 && toy.wave[0] > 0);
+    else assert.equal(toy.active, false);
+  });
+});
 
 test('a pulled area follows, overshoots when released, wobbles, then rests', () => {
   const crossings = (spring) => {
@@ -332,6 +461,30 @@ test('image addresses: share links become files, non-addresses are refused', () 
   for (const bad of ['', 'hello', 'two words', 'javascript:alert(1)', 'file:///c:/a.png', 'data:text/html,x']) assert.equal(imageUrl(bad), null);
 });
 
+test('equal paint gets lighter with distance on every side, even at minimum focus', () => {
+  const field = createField(121, 121), mask = new Uint8Array(121 ** 2).fill(255);
+  for (const focus of [0, 35, 100]) {
+    field.update(mask, { soften: 0, focus }, [60.5, 60.5]);
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const weight = (d) => paintAt(field, 60 + dx * d, 60 + dy * d).share;
+      assert.ok(weight(0) > weight(15) && weight(15) > weight(30) && weight(30) > weight(50));
+    }
+  }
+});
+
+test('a firm stroke carries motion beyond its width without moving the peak off the pivot', () => {
+  const w = 100, h = 180, field = createField(w, h), mask = new Uint8Array(w * h);
+  const at = (y) => paintAt(field, 50, y).share;
+  stamp(mask, w, h, 50, 40, 50, 140, 30, 0.5, false);
+  field.update(mask, { soften: 40, focus: 35 }, [50, 40]);
+  const softRatio = at(100) / at(40);
+  stamp(mask, w, h, 50, 40, 50, 140, 30, 1, false);
+  field.update(mask, { soften: 40, focus: 35 }, [50, 40]);
+  assert.ok(at(40) > at(55) && at(55) > at(70) && at(70) > at(100));
+  assert.ok(at(100) > 0.6 && at(100) / at(40) > softRatio);
+  assert.ok(at(140) > 0.45 && at(165) < 0.2);
+});
+
 test('motion peaks at the centre, fades away from it, and follows it when it is moved', () => {
   const w = 160, h = 120, mask = new Uint8Array(w * h), field = createField(w, h);
   stamp(mask, w, h, 50, 60, 110, 60, 35, 1, false);
@@ -418,7 +571,7 @@ test('default wobbles are gentle and neither they nor strong rigs fold the pictu
       const loop = loopInfo(p, 3, 15), table = p.links ? bakeRig(p, loop) : p.swingAxis ? null : bakeLoop(loop);
       let most = 0, flat = Infinity;
       for (let i = 0; i < loop.frames; i++) {
-        const pose = p.swingAxis ? poseSwing(p, swingPhase(loop, i))
+        const pose = p.swingAxis ? poseSwing(p, i / loop.frames)
           : p.links ? poseRig(p, table, i / loop.frames) : poseAt(p, table, i / loop.frames, loop.cycles);
         const shifted = ([dx, dy], x, y) => [x + dx, y + dy], move = (x, y) => shifted(shift(field, pose, x, y), x, y);
         for (let y = 2; y < h - 2; y += 2) {
