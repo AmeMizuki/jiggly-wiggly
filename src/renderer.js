@@ -95,7 +95,7 @@ uniform vec2 fieldSize;
 out vec4 color;
 uniform sampler2D image;
 uniform sampler2DArray fields;
-uniform int layers, current;
+uniform int layers, current, weightLayer;
 uniform vec4 tone[${MAX_LAYERS}];        // colour, and 1 / radius or 0 when hidden
 uniform float overlay, time, dpr;
 uniform vec2 viewport;
@@ -141,7 +141,7 @@ void main() {
   vec3 veil = color.rgb;
   for (int i = 0; i < layers; i++) {
     if (tone[i].w == 0.0) continue;
-    vec4 field = texelFetch(fields, ivec3(at, i), 0);
+    vec4 field = texelFetch(fields, ivec3(at, i == current ? weightLayer : i), 0);
     if (field.w == 0.0) continue;
     float weight = clamp(field.x * tone[i].w, 0.0, 1.0);
     lit = max(lit, i == current ? 1.0 : 0.6);
@@ -157,7 +157,7 @@ void main() {
 
   vec2 border = min(rest, 1.0 - rest) * viewport;
   for (int i = 0; i < layers; i++) {
-    vec4 f = texture(fields, vec3(rest, i));
+    vec4 f = texture(fields, vec3(rest, i == current ? weightLayer : i));
     float shown = overlay * step(1e-6, tone[i].w);
     float rim = max(1.0 - smoothstep(0.6, 1.4, abs(f.w - 0.02) / max(fwidth(f.w), 1e-4) / dpr),
                     step(0.02, f.w) * (1.0 - step(2.5 * dpr, min(border.x, border.y))));
@@ -215,7 +215,8 @@ export class Renderer {
     gl.deleteTexture(this.fields);
     this.fields = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.fields);
-    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA16F, w, h, MAX_LAYERS);
+    // One spare slice for the selected layer's edited weights during live motion.
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA16F, w, h, MAX_LAYERS + 1);
     for (const side of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D_ARRAY, side, gl.CLAMP_TO_EDGE);
     for (const f of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D_ARRAY, f, gl.LINEAR);
 
@@ -237,6 +238,7 @@ export class Renderer {
 
   setField(i, field) {
     const gl = this.gl;
+    this.weights = null; // fields are edited in place
     gl.activeTexture(gl.TEXTURE1);
     if (this.size !== `${field.w}x${field.h}`) this.#resize(field.w, field.h);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
@@ -245,7 +247,8 @@ export class Renderer {
 
   /**
    * poses: one per layer, see addPoses() in core.js, in the order of setField().
-   * marks shows the painted areas: { amount 0..1, time, current, tones: [r,g,b, 1/radius or 0] per layer }
+   * marks shows the painted areas: { amount 0..1, time, current, tones: [r,g,b, 1/radius or 0] per layer,
+   * weights: the edited field when the current deformation uses a different one }
    */
   draw(poses, marks = null) {
     const gl = this.gl;
@@ -275,6 +278,11 @@ export class Renderer {
     gl.uniform1i(this.loc('current'), marks?.current ?? -1);
     if (marks) gl.uniform4fv(this.loc('tone'), marks.tones.flat());
     if (marks?.amount) {
+      if (marks.weights && marks.weights !== this.weights) {
+        this.setField(MAX_LAYERS, marks.weights);
+        this.weights = marks.weights;
+      }
+      gl.uniform1i(this.loc('weightLayer'), marks.weights ? MAX_LAYERS : marks.current);
       gl.uniform1f(this.loc('time'), marks.time);
       gl.uniform1f(this.loc('dpr'), globalThis.devicePixelRatio || 1);
     }

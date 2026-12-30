@@ -350,6 +350,168 @@ test('one lift carries separated and overlapping layers but leaves hidden and em
   });
 });
 
+test('optional squeeze brings visible layers together without changing a solo lift', () => {
+  const layers = [[30, 30], [90, 60], [150, 30]].map(([x, y]) => {
+    const field = createField(180, 90), mask = new Uint8Array(180 * 90);
+    stamp(mask, 180, 90, x, y, x, y, 24, 1, false);
+    field.update(mask, SOFT, [x, y]);
+    return { field, toy: createToy() };
+  });
+  layers[2].hidden = true;
+  const lift = (squeeze) => {
+    for (const l of layers) l.toy.clear();
+    liftLayers(layers, 30, 30, squeeze);
+    return layers.map(({ toy }) => {
+      run(toy, 0.3, 0, 70);
+      return toy.wave.slice(0, 2);
+    });
+  };
+  const free = lift(false), together = lift(true);
+  assert.ok(Math.abs(free[0][0]) < 0.01 && Math.abs(free[1][0]) < 0.01);
+  assert.ok(together[0][0] > 0.04 && together[1][0] < -0.04);
+  assert.ok(together[0][1] < 0 && together[0][1] > free[0][1] && together[1][1] < free[1][1]);
+  assert.ok(!layers[2].toy.active);
+  layers[1].hidden = true;
+  assert.deepEqual(lift(true), free.map((v, i) => i ? new Float32Array(2) : v));
+});
+
+test('rapid reversals keep the same trailing wave across uneven display frames', () => {
+  const field = createField(100, 100), mask = new Uint8Array(10000);
+  stamp(mask, 100, 100, 50, 50, 50, 50, 30, 1, false);
+  field.update(mask, SOFT);
+  const spot = paintAt(field, 50, 50), params = { spring: 70, floppy: 90 };
+  for (const mode of ['grab', 'lift', 'slap', 'shake']) {
+    const trace = (jitter) => {
+      const toy = createToy(), rim = [];
+      const grips = mode === 'grab' ? [toy.grab(spot)] : mode === 'lift' ? toy.lift(field, spot) : [];
+      for (let i = 0; i < 90; i++) {
+        const [x, y] = [[1, 0], [-1, 0], [0, 1], [0, -1]][Math.floor(i / 4) % 4];
+        for (const p of grips) { p.tx = x * 80; p.ty = y * 80; }
+        if (mode === 'slap' && i % 6 === 0) toy.slap(paintAt(field, i % 12 ? 35 : 65, 50), field.body, 95);
+        const speed = mode === 'shake' ? 15 : 0;
+        toy.step(1 / 60 + (i % 2 ? jitter : -jitter), speed * x, speed * y, params);
+        if (i % 2) rim.push(...toy.wave.slice(-2)); // frame pairs end at the same instant
+      }
+      return rim;
+    };
+    const even = trace(0), uneven = trace(0.0018);
+    assert.ok(even.some((v) => Math.abs(v) > 0.01), mode);
+    assert.ok(even.every((v, i) => Math.abs(v - uneven[i]) < 0.005), mode);
+  }
+});
+
+test('a hand-driven bag hangs from the top and its filling trails the skin', () => {
+  const field = createField(101, 101), mask = new Uint8Array(101 ** 2);
+  stamp(mask, 101, 101, 50.5, 50.5, 50.5, 50.5, 44, 1, false);
+  field.update(mask, SOFT, [50, 85]);
+  const top = paintAt(field.live, 50, 25), bottom = paintAt(field.live, 50, 75);
+  assert.ok(top.share > 0.1 * bottom.share && bottom.share > 1.2 * top.share);
+  const toy = createToy();
+  run(toy, 0.1, 6, 70);
+  assert.ok(toy.wave[1] < 0 && toy.wave[0] < toy.roll && toy.roll < 0);
+  toy.clear();
+  toy.slap(bottom, bottom, 90);
+  run(toy, 0.1, 0, 70);
+  assert.ok(toy.stretch > 0.04);
+  run(toy, 0.17, 0, 70);
+  assert.ok(toy.wave[1] < 0 && toy.stretch > 0, 'filling still falling as skin rebounds');
+  run(toy, 0.1, 0, 70);
+  assert.ok(toy.stretch < 0, 'the bag widens as the filling rises');
+});
+
+test('long drags still respond at the far end and hard impacts turn without flat peaks', () => {
+  const params = { spring: 70, floppy: 60 }, spot = { x: 0, y: 0, radius: 40, weight: 1, share: 1 };
+  const grip = createToy(), p = grip.grab(spot);
+  p.tx = 140;
+  run(grip, 0.4, 0, 70);
+  const near = p.lx;
+  p.tx = 360;
+  run(grip, 0.4, 0, 70);
+  assert.ok(p.lx > near + 0.02 * spot.radius && p.lx < p.cap);
+  for (const mode of ['slap', 'shake']) {
+    const toy = createToy(), samples = [];
+    if (mode === 'slap') toy.slap(spot, spot, 100);
+    for (let i = 0; i < 36; i++) {
+      toy.step(1 / 60, mode === 'shake' && i < 9 ? 45 : 0, 0, params);
+      samples.push(toy.wave[mode === 'slap' ? 1 : 0]);
+    }
+    const peak = Math.max(...samples);
+    assert.ok(peak > 0.3 && peak < 0.45, mode);
+    assert.ok(samples.filter((v) => v > 0.9 * peak).length <= 5, mode);
+    assert.ok(samples.slice(1).every((v, i) => Math.abs(v - samples[i]) < 0.13), mode);
+  }
+});
+
+test('moving the pivot redirects all four live tools without repainting', () => {
+  const field = createField(140, 100), mask = new Uint8Array(14000);
+  stamp(mask, 140, 100, 45, 50, 95, 50, 36, 1, false);
+  const { live } = field;
+  for (const mode of ['grab', 'lift', 'slap', 'shake']) {
+    const move = (x) => {
+      field.update(mask, SOFT, [x + 0.5, 50.5]);
+      const toy = createToy(), spot = paintAt(live, 70, 50);
+      if (mode === 'grab') toy.grab(spot).ty = 55;
+      if (mode === 'lift') liftLayers([{ field, toy }], 70, 50);
+      if (mode === 'slap') toy.slap(spot, live.body, 90);
+      run(toy, 0.1, mode === 'shake' ? 6 : 0, 70);
+      const pose = addPoses(toy);
+      return [45, 95].map((px) => Math.hypot(...shift(live, pose, px, 50)));
+    };
+    const left = move(45), right = move(95);
+    assert.ok(left[0] > left[1] && right[1] > right[0], `${mode}: ${left} / ${right}`);
+    assert.deepEqual(move(45), left);
+  }
+});
+
+test('live weights follow focus changes and repainting without losing distant motion', () => {
+  const field = createField(160, 100), mask = new Uint8Array(16000);
+  const update = (focus) => field.update(mask, { soften: 0, focus }, [40, 50]);
+  stamp(mask, 160, 100, 40, 50, 120, 50, 30, 1, false);
+  update(0);
+  const broad = paintAt(field.live, 100, 50).share;
+  update(100);
+  const focused = paintAt(field.live, 100, 50).share;
+  assert.ok(focused > 0.5 && broad > focused);
+  stamp(mask, 160, 100, 100, 50, 100, 50, 10, 1, true);
+  update(100);
+  assert.equal(paintAt(field.live, 100, 50), null);
+  stamp(mask, 160, 100, 100, 50, 100, 50, 11, 0.4, false);
+  update(100);
+  const repainted = paintAt(field.live, 100, 50).share;
+  assert.ok(repainted > 0 && repainted < focused / 2);
+});
+
+test('hands move distant paint even with a tightly focused edge pivot, without moving a cut', () => {
+  const field = createField(160, 100), mask = new Uint8Array(16000);
+  stamp(mask, 160, 100, 40, 50, 120, 50, 30, 1, false);
+  stamp(mask, 160, 100, 80, 30, 80, 30, 5, 1, true);
+  field.update(mask, { soften: 40, focus: 100 }, [18, 50]);
+  const { live } = field, spot = paintAt(live, 40, 50);
+  assert.ok(paintAt(field, 120, 50).share < 0.05);
+  const far = paintAt(live, 120, 50).share;
+  const peak = paintAt(live, 18, 50).share;
+  assert.ok(far > 0.5 * peak && peak > far);
+  for (const mode of ['grab', 'lift', 'slap', 'shake']) {
+    const toy = createToy();
+    if (mode === 'grab') toy.grab(spot).tx = 80;
+    if (mode === 'lift') liftLayers([{ field, toy }], 40, 50);
+    if (mode === 'slap') toy.slap(spot, live.body, 100);
+    // The rim trails the centre, so their peaks occur on different frames.
+    let centre = 0, distant = 0;
+    run(toy, 0.4, mode === 'shake' ? 8 : 0, 70, () => {
+      const pose = addPoses(toy);
+      centre = Math.max(centre, Math.hypot(...shift(live, pose, 18, 50)));
+      distant = Math.max(distant, Math.hypot(...shift(live, pose, 120, 50)));
+      assert.deepEqual(shift(live, pose, 80, 30), [0, 0]);
+      assert.deepEqual(shift(live, pose, 5, 50), [0, 0]);
+    });
+    assert.ok(centre > 2 && distant > 0.3 * centre && distant < 0.85 * centre, `${mode}: ${centre} / ${distant}`);
+  }
+  mask.fill(0);
+  field.update(mask, SOFT);
+  assert.equal(paintAt(live, 120, 50), null);
+});
+
 test('a pulled area follows, overshoots when released, wobbles, then rests', () => {
   const crossings = (spring) => {
     const toy = createToy(), p = toy.grab({ x: 100, y: 100, radius: 60, weight: 1, share: 0 });
@@ -470,6 +632,24 @@ test('equal paint gets lighter with distance on every side, even at minimum focu
       assert.ok(weight(0) > weight(15) && weight(15) > weight(30) && weight(30) > weight(50));
     }
   }
+});
+
+test('a pivot near any painted edge keeps the strongest movement on that side', () => {
+  const w = 121, field = createField(w, w), mask = new Uint8Array(w * w);
+  stamp(mask, w, w, 60.5, 60.5, 60.5, 60.5, 45, 1, false);
+  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    const weight = (d) => field.data[((60 + dy * d) * w + 60 + dx * d) * 4];
+    for (const focus of [0, 35, 100]) {
+      field.update(mask, { soften: 40, focus }, [60.5 + 36 * dx, 60.5 + 36 * dy]);
+      assert.ok(weight(36) > 0.85 * field.radius && weight(36) > 3 * weight(0));
+      assert.ok(weight(36) > weight(24) && weight(24) > weight(0));
+      assert.ok(weight(42) < weight(30), 'less room towards the near edge');
+      assert.equal(weight(45), 0);
+    }
+  }
+  mask.fill(255);
+  field.update(mask, { soften: 0, focus: 0 }, [4.5, 60.5]);
+  assert.ok(paintAt(field, 4, 60).share > 2 * paintAt(field, 60, 60).share);
 });
 
 test('a firm stroke carries motion beyond its width without moving the peak off the pivot', () => {

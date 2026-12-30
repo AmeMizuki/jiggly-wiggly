@@ -88,6 +88,12 @@ h1 { display: flex; align-items: center; gap: 12px; margin-right: auto; font-siz
 #impact > * { opacity: 0; transform-origin: center; }
 #impact ellipse { stroke-width: 2; }
 #impact path:last-child { stroke: var(--yolk); stroke-width: 3; }
+.fit:has(#palm:not([hidden])) { cursor: none; }
+#palm {
+  position: absolute; top: 0; left: 0; width: 48px; height: 54px; margin: -30px -24px;
+  pointer-events: none; transform-origin: 50% 56%; transform: rotate(-18deg);
+  stroke-width: 3; filter: drop-shadow(0 2px 1px rgb(51 23 11 / .35));
+}
 .fingertip {
   position: absolute; top: 0; left: 0; width: 9px; aspect-ratio: 1; transform: translate(-50%, -50%);
   pointer-events: none; border-radius: 50%; border: 1px solid rgb(255 255 255 / .38);
@@ -189,7 +195,7 @@ body:has([value=brush]:checked) .pivot:hover::before { background-color: var(--y
 .tools:not(:has(:is([value=brush], [value=eraser]):checked)) :is([data-key=size], [data-key=hardness], .paint-only),
 .tools:not(:has([value=slap]:checked)) [data-key=slapForce],
 .tools:not(:has([value=press]:checked)) :is(#pressOptions, [data-key=pressSize], [data-key=pressForce]),
-.tools:not(:has([value=lift]:checked)) #liftOptions,
+.tools:not(:has([value=lift]:checked)) :is(#liftOptions, #squeezeOptions),
 .tools:has(:is([value=brush], [value=eraser], [value=center]):checked) [data-key=spring],
 body:not(:has([value=center]:checked)) .tools [data-key=focus],
 .panel:not(.designing) .rig { display: none; }
@@ -199,6 +205,8 @@ body:not(:has([value=center]:checked)) .tools [data-key=focus],
 .tools:not(:has(:is([value=brush], [value=eraser], [value=center]):checked)) > .group { display: none; }
 .tool-choice { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
 .tool-choice select { width: auto; }
+#squeezeOptions { min-height: var(--row); gap: 6px; }
+#liftSqueeze { width: 18px; height: 18px; margin: 0; cursor: pointer; }
 .tools .seg span { padding-inline: 9px; }
 .seg { display: flex; padding: 3px; border-radius: var(--radius); background: var(--wash); }
 .seg label { position: relative; flex: 1; }
@@ -426,6 +434,7 @@ kbd { padding: 1px 7px; border: 1px solid var(--line); border-radius: 5px; backg
   .hint { top: 6px; font-size: 14px; }
   .tools, .panel { grid-area: pane; }
   .tools { justify-content: space-between; gap: 4px 0; padding: 8px 12px; }
+  #squeezeOptions { margin-right: 12px; }
   #pressOptions { flex: 1 1 40%; flex-direction: column; align-items: stretch; gap: 4px; }
   #pressDirection { height: 36px; }
   .tools > .slider { order: 1; flex: 1 1 40%; max-width: none; grid-template-columns: 1fr 48px 16px; gap: 0 5px; }

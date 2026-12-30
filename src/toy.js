@@ -1,5 +1,5 @@
 // What a layer does when it is handled: thrown around with the picture, or pulled and let go. No DOM.
-import { MAX_LAG, MAX_LAYERS, TAU, WAVE, addPoses, axis, restLinks, rigPose, settleAxis, stepLinks, trailing, tuneLinks } from './core.js';
+import { MAX_LAG, MAX_LAYERS, TAU, WAVE, addPoses, axis, restLinks, rigPose, settleAxis, stepLinks, tuneLinks } from './core.js';
 
 export const MAX_PULLS = MAX_LAYERS * 2; // one pair of supports per layer
 const STEP = 1 / 240;
@@ -31,8 +31,9 @@ export function moveFingertip(p, x, y, direction) {
 }
 
 export function createToy() {
-  const x = axis(), y = axis(), trail = new Float32Array(TRAIL * 2);
-  let vx = 0, vy = 0, head = 0;
+  const x = axis(), y = axis(), trail = new Float32Array(TRAIL * 3); // x, y, seconds since previous sample
+  const roll = axis(), pile = axis(); // liquid inside the moving skin
+  let vx = 0, vy = 0, head = 0, amplitude = 0;
 
   return {
     /** Each: rest point x,y and offset lx,ly in mask texels, and sigma, how far around it the pull reaches. */
@@ -45,8 +46,8 @@ export function createToy() {
     links: [],
 
     clear() {
-      for (const s of [x, y]) Object.assign(s, axis());
-      vx = vy = 0;
+      for (const s of [x, y, roll, pile]) Object.assign(s, axis());
+      vx = vy = amplitude = 0;
       trail.fill(0);
       this.wave.fill(0);
       this.roll = this.stretch = this.press[0] = 0;
@@ -123,7 +124,13 @@ export function createToy() {
     step(seconds, pictureX, pictureY, { spring, floppy, links = [], power, squash = 0, gel }) {
       const zeta = springiness(spring), tuned = links.length && tuneLinks(links, gel);
       if (this.links.length !== links.length + 1) this.links = restLinks(links.length);
-      const n = Math.max(1, Math.ceil(seconds / STEP - 1e-6)), dt = seconds / n;
+      const n = Math.max(1, Math.round(seconds / STEP)), dt = seconds / n;
+      // A fast flick across a tiny patch must not wind up a huge spring behind the reach limit.
+      const follow = 1 - Math.exp(-40 * dt);
+      const fluid = TAU * (4.5 - 2 * floppy / 100);
+      const speed = soft(pictureX, pictureY, 12);
+      pictureX *= speed;
+      pictureY *= speed;
       for (let i = 0; i < n; i++) {
         // Inertia: when the picture changes speed, what is on it wants to keep the old one
         const k = Math.min(1, dt * 30), dvx = (pictureX - vx) * k, dvy = (pictureY - vy) * k;
@@ -150,27 +157,54 @@ export function createToy() {
             else for (const s of p.skin) settleAxis(s, 0, SKIN, zeta, dt);
             continue;
           }
-          const s = soft(p.tx, p.ty, p.cap), gx = p.tx * s, gy = p.ty * s;
+          // Start 1:1. The first spring uses 80% of the reach, the second
+          // spreads the remaining 20% over a stroke eight times as long.
+          const d = Math.hypot(p.tx, p.ty) / p.cap;
+          const s = 0.975 / Math.cbrt(1 + (d * 0.975 / 0.8) ** 3) + 0.025 / Math.sqrt(1 + (d / 8) ** 2);
+          const gx = p.tx * s, gy = p.ty * s;
           held = true;
-          tx += (DRAG * gx) / p.radius;
-          ty += (DRAG * gy) / p.radius;
-          // What the body already contributes at this spot is left out, so it stays under the finger
-          settleAxis(p.skin[0], gx * (1 - DRAG * p.share), 55, 1, dt);
-          settleAxis(p.skin[1], gy * (1 - DRAG * p.share), 55, 1, dt);
+          // An off-centre grip transmits more of its pull to the weighted
+          // body instead of stretching just the skin under the pointer.
+          const drag = DRAG + 0.4 * (1 - p.share);
+          tx += (drag * gx) / p.radius;
+          ty += (drag * gy) / p.radius;
+          settleAxis(p.skin[0], gx * (1 - drag * p.share), 40, 1, dt);
+          settleAxis(p.skin[1], gy * (1 - drag * p.share), 40, 1, dt);
         }
         settleAxis(x, tx, BODY, held ? 0.5 : zeta * BODY_DAMPING, dt);
         settleAxis(y, ty, BODY, held ? 0.5 : zeta * BODY_DAMPING, dt);
-        head = (head + 1) % TRAIL;
-        trail[head * 2] = x.a;
-        trail[head * 2 + 1] = y.a;
+        // Limit the swing's amplitude, not each position separately. Including
+        // kinetic energy keeps a hard hit sinusoidal through both turning points.
+        const distance = Math.hypot(x.a, y.a);
+        amplitude += (Math.hypot(distance, x.va / BODY, y.va / BODY) - amplitude) * follow;
+        const scale = soft(Math.max(distance, amplitude), 0, REACH);
+        head = (head + 3) % trail.length;
+        trail[head] = x.a * scale;
+        // The weight rises on the arc of the filling, not the initial sideways
+        // impact. That leaves a diagonal slap free to compress the bag first.
+        trail[head + 1] = y.a * scale - 0.4 * roll.a ** 2;
+        trail[head + 2] = dt;
+        settleAxis(roll, trail[head], fluid, 0.62, dt);
+        settleAxis(pile, trail[head + 1], 1.2 * fluid, 0.62, dt);
       }
-      const lag = Math.min(TRAIL - 1, (MAX_LAG * floppy) / 100 / BODY_HZ / dt) / (WAVE - 1);
+      // A 60 Hz frame can contain four or five substeps. Walk the actual durations
+      // once, interpolating each ring instead of rescaling the past by the latest dt.
+      const lag = MAX_LAG * floppy / 100 / BODY_HZ / (WAVE - 1);
+      let at = head, age = 0;
       for (let j = 0; j < WAVE; j++) {
-        const at = ((head - Math.round(j * lag) + TRAIL) % TRAIL) * 2, s = soft(trail[at], trail[at + 1], REACH);
-        this.wave[j * 2] = trail[at] * s;
-        this.wave[j * 2 + 1] = trail[at + 1] * s;
+        const delay = j * lag;
+        let prev = (at || trail.length) - 3;
+        while (prev !== head && trail[at + 2] && age + trail[at + 2] < delay) {
+          age += trail[at + 2];
+          at = prev;
+          prev = (at || trail.length) - 3;
+        }
+        const f = prev === head || !trail[at + 2] ? 0 : (delay - age) / trail[at + 2];
+        this.wave[j * 2] = trail[at] + (trail[prev] - trail[at]) * f;
+        this.wave[j * 2 + 1] = trail[at + 1] + (trail[prev + 1] - trail[at + 1]) * f;
       }
-      Object.assign(this, trailing(this.wave, squash));
+      this.roll = roll.a;
+      this.stretch = pile.a * (0.35 + 0.65 * squash / 100);
       if (links.length) {
         const { wave, roll, stretch } = addPoses(this, rigPose((i, c) => this.links[i][c].a, links.length, { power, squash }));
         this.wave.set(wave);
@@ -201,7 +235,7 @@ export function createToy() {
       this.pulls = this.pulls.filter((p) => p.held || (p.depth
         ? !quiet(p.depth, 0.004) || !quiet(p.rim, 0.004)
         : !p.skin.every((s) => quiet(s, 0.25))));
-      const moving = Math.hypot(vx, vy) > 0.01 || ![x, y, ...this.links.flat()].every((s) => quiet(s, 0.004));
+      const moving = Math.hypot(vx, vy) > 0.01 || ![x, y, roll, pile, ...this.links.flat()].every((s) => quiet(s, 0.004));
       if (!moving && !this.pulls.length) this.clear();
       else this.active = true;
     },
@@ -226,13 +260,29 @@ function strongestSpot(field) {
 }
 
 /** One left and one right grip drive all visible layers, even when their paint doesn't overlap. */
-export function liftLayers(layers, x, y) {
+export function liftLayers(layers, x, y, squeeze = false) {
   const sides = [[], []];
-  for (const { field, toy, hidden } of layers) {
+  let cx = 0, cy = 0;
+  for (const { field: { live: field }, toy, hidden } of layers) {
     if (hidden || !field.bounds) continue;
     const spot = paintAt(field, x, y) ?? strongestSpot(field);
     if (!spot) continue;
-    toy.lift(field, spot).forEach((p, i) => sides[i].push({ spot: p, toy }));
+    const [x0, y0, x1, y1] = field.bounds;
+    const mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+    cx += mx;
+    cy += my;
+    toy.lift(field, spot).forEach((p, i) => sides[i].push({ spot: p, toy, mx, my }));
+  }
+  const count = sides[0].length;
+  if (squeeze && count > 1) {
+    // Move both supports together towards the group's centre, independently of
+    // where the pointer landed. Even the top layer should still rise.
+    for (const side of sides) for (const { spot, mx, my } of side) {
+      const dx = cx / count - mx, dy = cy / count - my;
+      const k = 0.35 * soft(dx, dy, 0.65 * spot.radius);
+      spot.tx += dx * k;
+      spot.ty += dy * k;
+    }
   }
   return sides;
 }

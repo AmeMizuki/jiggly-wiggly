@@ -393,6 +393,7 @@ function poseOf(l, at, gain = 1) {
 let contact = { stale: true, bodies: [], pairs: [], table: null, live: [] };
 function bakeContact() {
   const bodies = layers.filter((l) => !l.hidden && l.field.body), pairs = findPairs(bodies.map(({ field, params }) => ({ field, bump: params.bump })));
+  $('liftSqueeze').parentElement.hidden = bodies.length < 2;
   // Skip identical frames during the hold only if no other layer is still moving.
   const restFrame = bodies.reduce((last, l) => Math.max(last, l.loop.activeFrames ?? Infinity), layer.loop.activeFrames ?? Infinity);
   contact = { stale: false, restFrame, bodies, pairs, table: null, live: restKnocks(bodies.length) };
@@ -447,6 +448,10 @@ function refreshMotion(key) {
   refreshExport();
 }
 
+// Presets and fingertip pressure keep their focused field. Switching tools only
+// swaps the preview texture; a preset export always reads the original field.
+let broad = false;
+const previewField = (l) => broad ? l.field.live : l.field;
 /** Brings fields and their textures up to date with the paint. */
 function syncFields() {
   layers.forEach((l, i) => {
@@ -458,7 +463,7 @@ function syncFields() {
       l.stale ||= replaying(l); // which spot is pulled, and how big it is, comes from the paint
     }
     if (!l.upload) return;
-    renderer.setField(i, l.field);
+    renderer.setField(i, previewField(l));
     l.upload = false;
     needsDraw = true;
   });
@@ -796,11 +801,20 @@ function settlePan() {
 }
 /** The picture follows the pointer anywhere; whatever is past its resting place springs back on release. */
 function dragPicture(x, y) {
-  travel[0] += x - (panX + shiftX.a);
-  travel[1] += y - (panY + shiftY.a);
+  const ox = panX + shiftX.a, oy = panY + shiftY.a;
   panX = x;
   panY = y;
   settlePan();
+  if (gesture.shake) {
+    // Keep the displayed position continuous even when panning a zoomed image.
+    shiftX.a = ox - panX;
+    shiftY.a = oy - panY;
+    gesture.tx = x - panX;
+    gesture.ty = y - panY;
+    return;
+  }
+  travel[0] += x - ox;
+  travel[1] += y - oy;
   Object.assign(shiftX, { a: x - panX, va: 0 });
   Object.assign(shiftY, { a: y - panY, va: 0 });
   movePicture();
@@ -858,7 +872,8 @@ let pull = null; // { id, layer, from, spot, path, last } while a painted area i
 const touches = new Map();
 const fingers = new Map();
 let hands = []; // both follow one pointer until a second finger takes one
-const supports = $('supports');
+const supports = $('supports'), palm = $('palm');
+let hover = null;
 let overlay = 0, overlayHold = 0;
 
 function setTool(name) {
@@ -877,9 +892,16 @@ function refreshTool() {
   refreshPlay();
   sliders.hardness.range.disabled = sliders.hardness.number.disabled = off;
   sliders.hardness.range.parentElement.classList.toggle('off', off);
+  const next = hand && tool() !== 'press';
+  if (next !== broad) {
+    broad = next;
+    for (const l of layers) l.upload = true;
+  }
   const point = center || tool() === 'slap' || tool() === 'press';
   fit.classList.toggle('hand', hand && !point);
   fit.classList.toggle('center', point);
+  if (tool() === 'slap' && hover) movePalm(hover);
+  else palm.setAttribute('hidden', '');
   placePivot();
   if (hand || center) {
     ring.hidden = true;
@@ -950,11 +972,25 @@ function releasePress(id) {
   }
 }
 
-// Keep impact graphics in the DOM, outside the recorded WebGL surface.
+// Keep the cursor and impact graphics outside the recorded WebGL surface.
+function movePalm(e) {
+  const [x, y] = local(e);
+  palm.style.translate = `${x}px ${y}px`;
+  palm.removeAttribute('hidden');
+}
 function showImpact(e) {
+  movePalm(e);
+  palm.getAnimations().forEach((a) => a.cancel());
+  const tap = palm.animate(reduceMotion.matches ? [{ opacity: 0.55 }, { opacity: 1 }] : [
+    { transform: 'translateY(-9px) rotate(-32deg) scale(1.12)' },
+    { transform: 'rotate(-7deg) scale(1.14,.78)', offset: 0.22 },
+    { transform: 'translateY(-4px) rotate(-21deg) scale(.96,1.06)', offset: 0.65 },
+    { transform: 'rotate(-18deg)' },
+  ], { duration: reduceMotion.matches ? 120 : 250, easing: 'ease-out' });
+  if (e.pointerType === 'touch') tap.onfinish = () => { if (!hover) palm.setAttribute('hidden', ''); };
   if (reduceMotion.matches) return;
-  const impact = $('impact'), [x, y] = local(e);
-  impact.style.translate = `${x}px ${y}px`;
+  const impact = $('impact');
+  impact.style.translate = palm.style.translate;
   impact.getAnimations({ subtree: true }).forEach((a) => a.cancel());
   const size = 0.72 + brush.slapForce / 120;
   const [ring, rays, sparks] = impact.children;
@@ -969,9 +1005,12 @@ function showImpact(e) {
 
 function dragStart(e) {
   fit.classList.add('holding');
-  gesture = { pointer: e.pointerId, from: local(e), panX: panX + shiftX.a, panY: panY + shiftY.a };
+  gesture = { pointer: e.pointerId, from: local(e), panX: panX + shiftX.a, panY: panY + shiftY.a,
+    shake: e.button !== 1, tx: shiftX.a, ty: shiftY.a };
 }
 function takeHold(e) {
+  // An edit or undo can land just before a grab, before the next preview frame.
+  if (renderer && layers.some((l) => l.dirty)) syncFields();
   const mode = tool(), [x, y] = toMask(e);
   const hit = mode !== 'shake' && [layer, ...layers.toReversed()].find((l) => !l.hidden && paintAt(l.field, x, y));
   if (hit && hit !== layer) selectLayer(hit);
@@ -982,9 +1021,9 @@ function takeHold(e) {
     else setHint('hintPainted');
     return;
   }
-  const spot = paintAt(hit.field, x, y);
+  const spot = paintAt(previewField(hit), x, y);
   if (mode === 'slap') {
-    hit.toy.slap(spot, hit.field.body, brush.slapForce);
+    hit.toy.slap(spot, hit.field.live.body, brush.slapForce);
     return showImpact(e);
   }
   if (mode === 'press') {
@@ -997,7 +1036,7 @@ function takeHold(e) {
   }
   fit.classList.add('holding');
   if (mode === 'lift') {
-    hands = liftLayers(layers, x, y).map((contacts, i) => {
+    hands = liftLayers(layers, x, y, $('liftSqueeze').checked).map((contacts, i) => {
       const icon = supports.children[i];
       icon.removeAttribute('hidden');
       const outer = contacts.reduce((a, b) => (i ? a.spot.x > b.spot.x : a.spot.x < b.spot.x) ? a : b);
@@ -1053,6 +1092,7 @@ fit.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(
 fit.addEventListener('pointerdown', (e) => {
   if (!image) return;
   if (e.pointerType === 'touch') {
+    hover = null;
     touches.set(e.pointerId, local(e));
     if (fingers.size) {
       if (fingers.size < 2) {
@@ -1117,6 +1157,10 @@ fit.addEventListener('pointerdown', (e) => {
   if ($('result').classList.contains('error')) setResult(null);
 });
 fit.addEventListener('pointermove', (e) => {
+  if (e.pointerType !== 'touch') {
+    hover = e;
+    if (tool() === 'slap') movePalm(e);
+  }
   if (touches.has(e.pointerId)) touches.set(e.pointerId, local(e));
   if (gesture) {
     if (gesture.pointer === e.pointerId) {
@@ -1170,6 +1214,11 @@ function paintTo(x, y) {
 function endPointer(e) {
   touches.delete(e.pointerId);
   if (gesture && (gesture.pointer ? gesture.pointer === e.pointerId : touches.size < 2)) {
+    if (gesture.shake) {
+      // Carry some of the unfinished stroke through release, including a flick between frames.
+      shiftX.va = (gesture.tx - shiftX.a) * 16;
+      shiftY.va = (gesture.ty - shiftY.a) * 16;
+    }
     gesture = null;
     fit.classList.remove('holding');
   }
@@ -1188,7 +1237,10 @@ function endPointer(e) {
 fit.addEventListener('pointerup', endPointer);
 fit.addEventListener('pointercancel', endPointer);
 fit.addEventListener('lostpointercapture', endPointer);
-fit.addEventListener('pointerleave', () => { if (!stroke) ring.hidden = true; });
+fit.addEventListener('pointerleave', (e) => {
+  if (!stroke) ring.hidden = true;
+  if (e.pointerType !== 'touch') { hover = null; palm.setAttribute('hidden', ''); }
+});
 fit.addEventListener('contextmenu', (e) => e.preventDefault());
 
 let ringTimer;
@@ -1332,10 +1384,15 @@ let last = 0, lastFrame = -1;
 let gain = 1; // the loop steps back while the picture is handled, then eases in again
 
 function springBack(seconds) {
-  if (gesture?.pointer || !(shiftX.a || shiftY.a)) return;
+  const shaking = gesture?.shake;
+  if (!shaking && (gesture?.pointer || !(shiftX.a || shiftY.a || shiftX.va || shiftY.va))) return;
   const x = shiftX.a, y = shiftY.a, n = Math.ceil(seconds * 240);
-  for (let i = 0; i < n; i++) for (const s of [shiftX, shiftY]) settleAxis(s, 0, 16, 0.75, seconds / n);
-  if (Math.hypot(shiftX.a, shiftY.a) < 0.3 && Math.hypot(shiftX.va, shiftY.va) < 5) {
+  const w = shaking ? 85 : 16, damping = shaking ? 1 : 0.75;
+  for (let i = 0; i < n; i++) {
+    settleAxis(shiftX, shaking ? gesture.tx : 0, w, damping, seconds / n);
+    settleAxis(shiftY, shaking ? gesture.ty : 0, w, damping, seconds / n);
+  }
+  if (!shaking && Math.hypot(shiftX.a, shiftY.a) < 0.3 && Math.hypot(shiftX.va, shiftY.va) < 5) {
     for (const s of [shiftX, shiftY]) Object.assign(s, { a: 0, va: 0 });
   }
   travel[0] += shiftX.a - x;
@@ -1362,7 +1419,8 @@ function tick(now) {
   springBack(sec);
   const [mx, my] = travel;
   travel = [0, 0];
-  for (const { toy, field, params, hidden } of layers) {
+  for (const l of layers) {
+    const { toy, params, hidden } = l, field = previewField(l);
     if (hidden || !field.bounds || !(toy.active || mx || my)) continue;
     const radius = (field.radius * base[0] * zoom) / field.w; // on screen
     toy.step(sec, mx / sec / radius, my / sec / radius, params);
@@ -1405,8 +1463,9 @@ function tick(now) {
     const preset = eased ? poseOf(l, frame, eased) : STILL;
     return l.toy.active ? addPoses(l.toy, preset) : preset;
   });
-  if (busy && !stroke && contact.pairs.length) {
-    const { bodies, pairs, live } = contact, moves = bodies.map((l) => moveOf(poses[layers.indexOf(l)], l.field.body.span));
+  const pairs = contact.pairs;
+  if (busy && !stroke && pairs.length) {
+    const { bodies, live } = contact, moves = bodies.map((l) => moveOf(poses[layers.indexOf(l)], previewField(l).body.span));
     for (let i = 0, n = Math.ceil(sec * 240); i < n; i++) stepKnocks(live, pairs, moves, sec / n);
     poses = layers.map((l, i) => { const k = live[bodies.indexOf(l)]; return k ? addPoses(poses[i], knockPose(k.x.a, k.y.a, k.press)) : poses[i]; });
   } else if (!busy || stroke) contact.live = restKnocks(contact.bodies.length);
@@ -1414,6 +1473,7 @@ function tick(now) {
   // WebGL's drawing buffer is only available in this frame, before compositing.
   const marks = {
     amount: capture ? 0 : overlay, time: reduceMotion.matches ? 0 : now / 1400, current: layers.indexOf(layer),
+    weights: broad ? layer.field : null,
     tones: layers.map((l) => [1, 3, 5].map((i) => parseInt(TONES[l.tone].slice(i, i + 2), 16) / 255).concat(l.hidden ? 0 : 1 / l.field.radius)),
   };
   renderer.draw(poses, marks);

@@ -448,6 +448,8 @@ function shared(n) {
 export function createField(w, h) {
   const n = w * h;
   const data = new Float32Array(n * 4);
+  // Same texture layout, but a hand drives the whole painted mass, not the preset's focal point.
+  const live = { w, h, data: new Float32Array(n * 4), radius: 1, bounds: null, body: null };
   const { seen, queue, a, b, depth, dome, away, turn } = shared(n);
 
   // Chamfer distance from every painted texel to the nearest unpainted one
@@ -489,7 +491,7 @@ export function createField(w, h) {
   const ray = new Float32Array(RAYS), reach = new Float32Array(RAYS);
 
   /** Measure each ray separately so a long stroke can carry motion all the way along its length. */
-  function raiseDome({ from, to, cx, cy, deepest }, focus) {
+  function raiseDome({ from, to, cx, cy, deepest, radius, edge }, focus) {
     const power = 2 * focus;
     ray.fill(0);
     for (let k = from; k < to; k++) {
@@ -512,13 +514,14 @@ export function createField(w, h) {
       // Firm paint carries motion along the stroke. Ease out the extra reach
       // across its width so the painted rim need not absorb the entire stretch.
       const broad = 1 - 0.25 * t * t;
-      const spread = a[i] * (1 - focus) * ease(depth[i] / deepest);
-      dome[i] = tight + spread * (broad - tight);
+      // Near an edge, don't let the deepest part of the paint pull the peak back to the middle.
+      const spread = a[i] * (1 - focus) * ease(depth[i] / deepest) * (1 - edge);
+      dome[i] = (tight + spread * (broad - tight)) / (1 + edge * (away[i] / radius) ** 2);
     }
   }
 
   return {
-    w, h, data,
+    w, h, data, live,
     /** Effective radius of the biggest island. */
     radius: 1,
     /** Texel bounds [x0,y0,x1,y1) of everything that moves, or null when nothing is painted. */
@@ -539,7 +542,7 @@ export function createField(w, h) {
       for (let start = 0; start < n; start++) {
         if (seen[start] || !mask[start]) continue;
         const from = tail;
-        let deepest = 0, near = Infinity, peak = 0, sx = 0, sy = 0;
+        let deepest = 0, near = Infinity, clearance = Infinity, peak = 0, sx = 0, sy = 0;
         const visit = (i) => { if (!seen[i] && mask[i]) { seen[i] = 1; queue[tail++] = i; } };
         visit(start);
         for (let head = from; head < tail; head++) {
@@ -547,17 +550,32 @@ export function createField(w, h) {
           deepest = Math.max(deepest, depth[i]);
           peak = Math.max(peak, mask[i] / 255);
           sx += x + 0.5; sy += y + 0.5;
-          if (pivot) near = Math.min(near, (x + 0.5 - pivot[0]) ** 2 + (y + 0.5 - pivot[1]) ** 2);
+          if (pivot) {
+            const d = (x + 0.5 - pivot[0]) ** 2 + (y + 0.5 - pivot[1]) ** 2;
+            if (d < near) { near = d; clearance = depth[i]; }
+          }
           if (x > 0) visit(i - 1);
           if (x < w - 1) visit(i + 1);
           if (i >= w) visit(i - w);
           if (i < n - w) visit(i + w);
         }
         const count = tail - from;
-        islands.push({ from, to: tail, deepest, near, peak, cx: sx / count, cy: sy / count });
+        // Narrow shapes move less far than wide ones, or the picture beside them would fold over.
+        const radius = Math.max(1, Math.min(Math.sqrt(count / Math.PI), 1.1 * deepest));
+        islands.push({ from, to: tail, deepest, near, clearance, peak, radius, edge: 0, cx: sx / count, cy: sy / count });
       }
       const own = islands.length ? islands.reduce((p, q) => ((pivot ? q.near < p.near : q.to - q.from > p.to - p.from) ? q : p)) : null;
-      if (own && pivot) [own.cx, own.cy] = pivot;
+      const mass = own && { y: own.cy, radius: own.radius };
+      if (own && pivot) {
+        [own.cx, own.cy] = pivot;
+        // Fit the peak to the room on the short side. At the very rim leave a small
+        // moving patch just inside it; the slope limit below still protects the cut.
+        // A filled mask has no unpainted texels, but still has a short side at the image border.
+        const border = Math.min(own.cx, w - own.cx, own.cy, h - own.cy);
+        const room = Math.min(own.clearance, border + 0.5) * 1.2 / own.radius;
+        own.edge = 1 - ease(Math.min(room, 1));
+        own.radius *= clamp(room, 0.25, 1);
+      }
       this.body = own && { x: own.cx, y: own.cy, span: 1, outline: null };
       for (const island of islands) {
         raiseDome(island, focus / 100);
@@ -566,37 +584,57 @@ export function createField(w, h) {
       boxT(dome, b, w, h, 2);
       boxT(b, dome, h, w, 2);
 
+      live.body = this.body;
+      // Even at full focus, most of the filling travels with the whole stroke.
+      const carry = mix(0.78, 0.60, focus / 100);
       data.fill(0);
-      for (let i = 0; i < n; i++) data[i * 4 + 3] = mask[i] / 255;
-      this.radius = 1;
+      live.data.fill(0);
+      this.radius = live.radius = 1;
       let x0 = w, y0 = h, x1 = 0, y1 = 0;
       for (const island of islands) {
-        const { from, to, deepest, peak, cx, cy } = island;
+        const { from, to, deepest, peak, cx, cy, radius: R } = island;
         // Fade out inside the painted shape, never beyond it: erased texels stay at exactly 0
-        const fade = Math.min(2 * r, deepest);
-        let most = 1e-6;
+        const fade = Math.min(2 * r, deepest, island === own ? island.clearance : Infinity);
+        const size = island === own ? mass.radius : R;
+        const my = island === own ? mass.y : cy;
+        live.radius = Math.max(live.radius, size);
+        let most = 1e-6, firmest = 1e-6;
         for (let k = from; k < to; k++) {
           const i = queue[k], s = fade ? Math.min(1, depth[i] / fade) : 1;
-          a[i] *= s * s * (3 - 2 * s) * dome[i];
-          most = Math.max(most, a[i]);
+          firmest = Math.max(firmest, a[i]);
+          b[i] = a[i] * ease(s) * dome[i];
+          most = Math.max(most, b[i]);
         }
-        // Narrow shapes move less far than wide ones, or the picture beside them would fold over
-        const R = Math.max(1, Math.min(Math.sqrt((to - from) / Math.PI), 1.1 * deepest));
         this.radius = Math.max(this.radius, R);
-        if (island === own) this.body.span = R * peak;
+        const span = R * peak;
+        if (island === own) this.body.span = span;
         for (let k = from; k < to; k++) {
           const i = queue[k], x = i % w, y = (i - x) / w;
-          const full = (a[i] * R * peak) / most, rim = STEEPEST * depth[i];
+          const full = (b[i] * span) / most, rim = STEEPEST * depth[i];
           // Keep the concentrated peak at full strength until the rim actually limits it.
           const A = full * limit(full, 0, rim, 12);
           data[i * 4] = A;
           data[i * 4 + 1] = (A * (x + 0.5 - cx)) / R;
           data[i * 4 + 2] = (A * (y + 0.5 - cy)) / R;
+          // The seam stays at the top of the paint, but waves and roll start at
+          // the edited pivot. Compress long distances so far paint still follows.
+          const height = (y + 0.5 - my) / size;
+          const dx = (x + 0.5 - cx) / size, dy = (y + 0.5 - cy) / size;
+          // The edited peak steers the motion; brush strength carries the rest.
+          const carried = a[i] * span / firmest;
+          const filling = carried * limit(carried, 0, rim, 4) * (1 - 0.45 * ease(clamp(-height, 0, 1)));
+          const B = mix(A, filling, carry);
+          // Limit the extra transverse attenuation and delay on long strokes.
+          const reach = B / Math.sqrt(1 + 1.7 * (dx * dx + dy * dy));
+          live.data[i * 4] = B;
+          live.data[i * 4 + 1] = reach * dx;
+          live.data[i * 4 + 2] = reach * dy;
+          data[i * 4 + 3] = live.data[i * 4 + 3] = mask[i] / 255;
           x0 = Math.min(x0, x); x1 = Math.max(x1, x + 1);
           y0 = Math.min(y0, y); y1 = Math.max(y1, y + 1);
         }
       }
-      this.bounds = islands.length ? [x0, y0, x1, y1] : null;
+      this.bounds = live.bounds = islands.length ? [x0, y0, x1, y1] : null;
     },
   };
 }
